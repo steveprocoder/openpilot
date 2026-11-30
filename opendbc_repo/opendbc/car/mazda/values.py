@@ -87,7 +87,17 @@ TI2_FIRST_CONTACT_MIN_UPTIME_S = 0
 # Value sent in the STEER_FEEL field (bytes 2-3) of every 0x249 command to the TI2. 10000 is what
 # MoreTorque's port and every earlier build sent. MoreTorque's published TI2 message layout has no
 # such field (those bytes are unused, i.e. 0); 0 sends exactly the documented format.
-TI2_STEER_FEEL = 0
+TI2_STEER_FEEL = 12000
+
+# TI2 first contact only while the driver is wiggling the wheel. Owner testing: if the wheel is held
+# still when the comma first talks to the TI2, the steering goes light and vibrates at standstill until
+# power-off; if the wheel is being moved left and right at that moment, it stays normal. With this on,
+# first contact waits (after the speed and uptime gates) until the TI2's driver-torque reading has
+# swung at least TI2_WIGGLE_TORQUE_P2P (peak to peak) within the last second. A small notice asks for it.
+TI2_FIRST_CONTACT_REQUIRE_WIGGLE = False
+# Logs: a deliberate wiggle reads ~10000-11500 peak to peak within one second; normal driving
+# peaks ~7100 (99th percentile ~5600-6600); a still wheel stays under 100.
+TI2_WIGGLE_TORQUE_P2P = 8000
 
 
 class TI2_HEALTH:

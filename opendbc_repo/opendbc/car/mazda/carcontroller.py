@@ -1,4 +1,5 @@
 import threading
+from collections import deque
 from opendbc.can import CANPacker
 from opendbc.car import Bus, structs
 from opendbc.car.lateral import apply_driver_steer_torque_limits
@@ -6,6 +7,7 @@ from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.stock_aol import gen2_qualified
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.mazda.values import (TI2_FIRST_CONTACT_REQUIRE_WIGGLE, TI2_WIGGLE_TORQUE_P2P)
 from opendbc.car.mazda.values import (CarControllerParams, Buttons, MazdaSafetyFlags, TI2_FIRST_CONTACT_SPEED_MPH,
                                       TI2_FIRST_CONTACT_MIN_UPTIME_S)
 from openpilot.common.realtime import DT_CTRL
@@ -22,13 +24,26 @@ def _publish_ti2_contacted(contacted: bool) -> None:
     pass
 
 
+def _publish_ti2_waiting_wiggle(waiting: bool) -> None:
+  try:
+    Params().put_bool("MazdaTi2WaitingWiggle", waiting)
+  except Exception:
+    pass
+
+
+def _ti2_no_gate() -> bool:
+  return TI2_FIRST_CONTACT_SPEED_MPH <= 0 and TI2_FIRST_CONTACT_MIN_UPTIME_S <= 0 and not TI2_FIRST_CONTACT_REQUIRE_WIGGLE
+
+
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP):
     super().__init__(dbc_names, CP)
     self.apply_torque_last = 0
     self.ti_apply_torque_last = 0
-    self.ti2_contacted = TI2_FIRST_CONTACT_SPEED_MPH <= 0 and TI2_FIRST_CONTACT_MIN_UPTIME_S <= 0
+    self.ti2_contacted = _ti2_no_gate()
     self.ti2_power_cycles_seen = 0
+    self.ti2_torque_window = deque(maxlen=int(1. / DT_CTRL))  # last second of TI2 driver torque
+    self.ti2_waiting_wiggle_published = None
     self.ti2_contacted_published = None
     self.packer = CANPacker(dbc_names[Bus.pt])
     self.brake_counter = 0
@@ -63,10 +78,18 @@ class CarController(CarControllerBase):
       power_cycles = getattr(CS, "ti2_power_cycles", 0)
       if power_cycles != self.ti2_power_cycles_seen:
         self.ti2_power_cycles_seen = power_cycles
-        self.ti2_contacted = TI2_FIRST_CONTACT_SPEED_MPH <= 0 and TI2_FIRST_CONTACT_MIN_UPTIME_S <= 0
-      if (not self.ti2_contacted and CS.out.vEgo >= TI2_FIRST_CONTACT_SPEED_MPH * CV.MPH_TO_MS and
-          getattr(CS, "ti2_uptime_s", float("inf")) >= TI2_FIRST_CONTACT_MIN_UPTIME_S):
+        self.ti2_contacted = _ti2_no_gate()
+      self.ti2_torque_window.append(CS.out.steeringTorque)
+      gates_open = (CS.out.vEgo >= TI2_FIRST_CONTACT_SPEED_MPH * CV.MPH_TO_MS and
+                    getattr(CS, "ti2_uptime_s", float("inf")) >= TI2_FIRST_CONTACT_MIN_UPTIME_S)
+      wiggling = (len(self.ti2_torque_window) == self.ti2_torque_window.maxlen and
+                  max(self.ti2_torque_window) - min(self.ti2_torque_window) >= TI2_WIGGLE_TORQUE_P2P)
+      if not self.ti2_contacted and gates_open and (wiggling or not TI2_FIRST_CONTACT_REQUIRE_WIGGLE):
         self.ti2_contacted = True
+      waiting_wiggle = bool(not self.ti2_contacted and gates_open and TI2_FIRST_CONTACT_REQUIRE_WIGGLE)
+      if waiting_wiggle != self.ti2_waiting_wiggle_published:
+        self.ti2_waiting_wiggle_published = waiting_wiggle
+        threading.Thread(target=_publish_ti2_waiting_wiggle, args=(waiting_wiggle,), daemon=True).start()
     ti2_silent = ti2_car and not self.ti2_contacted
     if ti2_car and self.ti2_contacted != self.ti2_contacted_published:
       # Tell the on-screen notices (selfdrived) the exact moment of first contact. Written off the

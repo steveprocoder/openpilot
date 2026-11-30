@@ -132,6 +132,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     ti2WaitingForSpeed @105;
     ti2Connecting @106;
     ti2WaitingForStartup @107;
+    ti2WaitingForWiggle @108;
     excessiveActuation @96;
     bigModelLoading @100;
     bigModelFailed @102;
