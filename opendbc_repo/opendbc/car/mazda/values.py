@@ -71,33 +71,27 @@ class TI_STATE:
 # controlsMismatch. At <= 100 the release lands 80-330 ms before the 0.
 GEN2_STEER_RELEASE_SPEED_RAW = 100
 
-# TI2 first contact. After every TI2 power-up (each engine start), openpilot sends the TI2
-# nothing until the car first reaches this speed. After that first contact it talks to the TI2
-# normally at any speed, including below this one. Set to 0 to talk from the moment openpilot starts.
-# While waiting, a temporary "steering unavailable" alert shows and lateral control is off.
-TI2_FIRST_CONTACT_SPEED_MPH = 0
+# TI2 steering feel (Param MazdaTi2SteerFeel, default 1.0): the driver-torque assist multiplier the
+# TI2 applies, sent as STEER_FEEL x10000 in every 0x249 command (1.0 -> 10000, 1.2 -> 12000). The right
+# value depends on the car's market/region. Read once at startup; out-of-range or unreadable -> 1.0.
+TI2_STEER_FEEL_PARAM = "MazdaTi2SteerFeel"
+TI2_STEER_FEEL_MIN, TI2_STEER_FEEL_MAX = 0.8, 1.5
 
-# TI2 first contact also waits until the TI2 has been powered for at least this long. Logs showed
-# that a first command arriving just before the TI2's ~50 s start-up phase ends leaves it light
-# (and prone to standstill vibration) until power-off; the tell is the TI2 reporting healthy within
-# a few seconds of first contact instead of the usual 6-7 s. Uptime counts from the TI2's power-up
-# codes, or from when openpilot first saw it if it was already running. Set to 0 to disable.
-TI2_FIRST_CONTACT_MIN_UPTIME_S = 0
 
-# Value sent in the STEER_FEEL field (bytes 2-3) of every 0x249 command to the TI2. 10000 is what
-# MoreTorque's port and every earlier build sent. MoreTorque's published TI2 message layout has no
-# such field (those bytes are unused, i.e. 0); 0 sends exactly the documented format.
-TI2_STEER_FEEL = 12000
+def ti2_steer_feel_multiplier(params=None) -> float:
+  try:
+    if params is None:
+      from openpilot.common.params import Params
+      params = Params()
+    value = float(params.get(TI2_STEER_FEEL_PARAM, return_default=True))
+  except Exception:
+    return 1.0
+  return value if TI2_STEER_FEEL_MIN <= value <= TI2_STEER_FEEL_MAX else 1.0
 
-# TI2 first contact only while the driver is wiggling the wheel. Owner testing: if the wheel is held
-# still when the comma first talks to the TI2, the steering goes light and vibrates at standstill until
-# power-off; if the wheel is being moved left and right at that moment, it stays normal. With this on,
-# first contact waits (after the speed and uptime gates) until the TI2's driver-torque reading has
-# swung at least TI2_WIGGLE_TORQUE_P2P (peak to peak) within the last second. A small notice asks for it.
-TI2_FIRST_CONTACT_REQUIRE_WIGGLE = False
-# Logs: a deliberate wiggle reads ~10000-11500 peak to peak within one second; normal driving
-# peaks ~7100 (99th percentile ~5600-6600); a still wheel stays under 100.
-TI2_WIGGLE_TORQUE_P2P = 8000
+
+def ti2_steer_feel(params=None) -> int:
+  """STEER_FEEL value for the 0x249 command (multiplier x10000)."""
+  return int(round(ti2_steer_feel_multiplier(params) * 10000))
 
 
 class TI2_HEALTH:

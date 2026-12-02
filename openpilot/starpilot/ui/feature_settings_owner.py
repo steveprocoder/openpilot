@@ -109,6 +109,9 @@ BOOL_DEFAULTS = {
 }
 FLOAT_SPECS = {
   "ForceStopDistanceOffset": (-20, 20, 1, "ft"),
+  # Mazda: TI2 steering feel (driver-torque assist multiplier) and steering gain (torque table scale).
+  "MazdaTi2SteerFeel": (0.8, 1.5, 0.05, "x"),
+  "MazdaSteerTorqueScale": (0.8, 1.5, 0.05, "x"),
   "LaneCenterOffset": (-0.3, 0.3, 0.01, "m"),
   "LaneCenteringE2EAuthority": (0.0, 1.0, 0.05, "fraction"),
   "LaneCenteringStrength": (0.5, STRENGTH_MAX, 0.015, "fraction"),
@@ -904,6 +907,19 @@ class FeatureSettingsOwner:
            "Enable if your car has a manual transmission."),
         ):
           rows.append(self._bool_row(key, label, mazda_allowed, reason + " Applies after the next startup."))
+        from opendbc.car.mazda.values import MazdaSafetyFlags
+        if int(getattr(cp, "flags", 0)) & int(MazdaSafetyFlags.GEN2 | MazdaSafetyFlags.GEN3):
+          row = self._number_row("MazdaTi2SteerFeel", "TI2 Steering Feel", mazda_allowed)
+          rows.append(replace(row, reason=row.reason or
+                              "How much the TI2 multiplies your steering effort before the power steering sees it. "
+                              "1.0 is standard; higher makes the steering lighter. Some markets need a different value "
+                              "(for example 1.2). Applies after the next startup."))
+        from opendbc.car.mazda.interface import NON_LINEAR_TORQUE_PARAMS
+        if str(getattr(cp, "carFingerprint", "")) in NON_LINEAR_TORQUE_PARAMS:
+          row = self._number_row("MazdaSteerTorqueScale", "Steering Gain", mazda_allowed)
+          rows.append(replace(row, reason=row.reason or
+                              "Scales how strongly StarPilot steers (the whole steering controller). 1.0 is stock; raise it "
+                              "if the car weaves or under-steers in curves. Applies after the next startup."))
       pedal_capability = self._pedal_setup_capability()
       if pedal_capability is not None:
         from opendbc.car.gm.values import GMFlags
@@ -1499,7 +1515,8 @@ class FeatureSettingsOwner:
     elif key.startswith(LONG_PREFIX):
       source_key = PERSONALITY_PROFILES_PARAM
       group = "long"
-    elif key in ("TorqueInterceptorEnabled", "RadarInterceptorEnabled", "NoMRCC", "NoFSC", "BlendedACC", "ManualTransmission"):
+    elif key in ("TorqueInterceptorEnabled", "RadarInterceptorEnabled", "NoMRCC", "NoFSC", "BlendedACC", "ManualTransmission",
+                 "MazdaTi2SteerFeel", "MazdaSteerTorqueScale"):
       source_key, group = key, "parked_preferences"
     elif key in BOOL_DEFAULTS or key in FLOAT_SPECS or key in (*SOURCE_PRIORITY_KEYS, *ADVANCE_KEYS, 'SLCConfirmation', PEDAL_OVERRIDE_KEY):
       source_key = key

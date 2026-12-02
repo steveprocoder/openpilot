@@ -1,15 +1,10 @@
-import threading
-from collections import deque
 from opendbc.can import CANPacker
 from opendbc.car import Bus, structs
 from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.stock_aol import gen2_qualified
-from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.mazda.values import (TI2_FIRST_CONTACT_REQUIRE_WIGGLE, TI2_WIGGLE_TORQUE_P2P)
-from opendbc.car.mazda.values import (CarControllerParams, Buttons, MazdaSafetyFlags, TI2_FIRST_CONTACT_SPEED_MPH,
-                                      TI2_FIRST_CONTACT_MIN_UPTIME_S)
+from opendbc.car.mazda.values import CarControllerParams, Buttons, MazdaSafetyFlags, ti2_steer_feel
 from openpilot.common.realtime import DT_CTRL
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
@@ -17,34 +12,13 @@ from openpilot.common.params import Params
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 
-def _publish_ti2_contacted(contacted: bool) -> None:
-  try:
-    Params().put_bool("MazdaTi2Contacted", contacted)
-  except Exception:
-    pass
-
-
-def _publish_ti2_waiting_wiggle(waiting: bool) -> None:
-  try:
-    Params().put_bool("MazdaTi2WaitingWiggle", waiting)
-  except Exception:
-    pass
-
-
-def _ti2_no_gate() -> bool:
-  return TI2_FIRST_CONTACT_SPEED_MPH <= 0 and TI2_FIRST_CONTACT_MIN_UPTIME_S <= 0 and not TI2_FIRST_CONTACT_REQUIRE_WIGGLE
-
-
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP):
     super().__init__(dbc_names, CP)
     self.apply_torque_last = 0
     self.ti_apply_torque_last = 0
-    self.ti2_contacted = _ti2_no_gate()
-    self.ti2_power_cycles_seen = 0
-    self.ti2_torque_window = deque(maxlen=int(1. / DT_CTRL))  # last second of TI2 driver torque
-    self.ti2_waiting_wiggle_published = None
-    self.ti2_contacted_published = None
+    # TI2 steering feel is read once at startup (Param MazdaTi2SteerFeel, see values.py).
+    self.ti2_steer_feel = ti2_steer_feel() if CP.flags & (MazdaSafetyFlags.GEN2 | MazdaSafetyFlags.GEN3) else 10000
     self.packer = CANPacker(dbc_names[Bus.pt])
     self.brake_counter = 0
     self.ccp = CarControllerParams(CP)
@@ -70,41 +44,13 @@ class CarController(CarControllerBase):
     apply_torque = 0
     ti_apply_torque = 0
 
-    # TI2 first contact: say nothing to the TI2 after each power-up until the car first
-    # reaches TI2_FIRST_CONTACT_SPEED_MPH (values.py). A TI2 power cycle reported by
-    # CarState (engine restarted while the comma stayed on) re-arms the wait.
-    ti2_car = bool(self.CP.flags & (MazdaSafetyFlags.GEN2 | MazdaSafetyFlags.GEN3))
-    if ti2_car:
-      power_cycles = getattr(CS, "ti2_power_cycles", 0)
-      if power_cycles != self.ti2_power_cycles_seen:
-        self.ti2_power_cycles_seen = power_cycles
-        self.ti2_contacted = _ti2_no_gate()
-      self.ti2_torque_window.append(CS.out.steeringTorque)
-      gates_open = (CS.out.vEgo >= TI2_FIRST_CONTACT_SPEED_MPH * CV.MPH_TO_MS and
-                    getattr(CS, "ti2_uptime_s", float("inf")) >= TI2_FIRST_CONTACT_MIN_UPTIME_S)
-      wiggling = (len(self.ti2_torque_window) == self.ti2_torque_window.maxlen and
-                  max(self.ti2_torque_window) - min(self.ti2_torque_window) >= TI2_WIGGLE_TORQUE_P2P)
-      if not self.ti2_contacted and gates_open and (wiggling or not TI2_FIRST_CONTACT_REQUIRE_WIGGLE):
-        self.ti2_contacted = True
-      waiting_wiggle = bool(not self.ti2_contacted and gates_open and TI2_FIRST_CONTACT_REQUIRE_WIGGLE)
-      if waiting_wiggle != self.ti2_waiting_wiggle_published:
-        self.ti2_waiting_wiggle_published = waiting_wiggle
-        threading.Thread(target=_publish_ti2_waiting_wiggle, args=(waiting_wiggle,), daemon=True).start()
-    ti2_silent = ti2_car and not self.ti2_contacted
-    if ti2_car and self.ti2_contacted != self.ti2_contacted_published:
-      # Tell the on-screen notices (selfdrived) the exact moment of first contact. Written off the
-      # control thread, and only when it changes (a few times per drive at most).
-      self.ti2_contacted_published = self.ti2_contacted
-      threading.Thread(target=_publish_ti2_contacted, args=(self.ti2_contacted,), daemon=True).start()
-
     # Under the GEN2 AOL policy panda refuses nonzero torque while stopped, and the host
     # only hears of it about 60 ms later through latActive. The TI2 pauses for 10 s when
     # 0x249 stops for about 50 ms, so release before the stop: panda always accepts zero.
     # Releasing on CS.out.standstill was one frame late, because SPEED drops from about
     # 0.66 straight to 0 and panda sees that frame first; see GEN2_STEER_RELEASE_SPEED_RAW.
-    # Before TI2 first contact nothing is sent, so nothing is requested either.
     stopping = CS.out.standstill or CS.steer_release_speed
-    steer_requested = CC.latActive and not ti2_silent and not (stopping and gen2_qualified(self.CP, marked_only=True))
+    steer_requested = CC.latActive and not (stopping and gen2_qualified(self.CP, marked_only=True))
 
     if CC.latActive:
       # calculate steer and also set limits due to driver torque
@@ -241,11 +187,11 @@ class CarController(CarControllerBase):
           can_sends.append(mazdacan.create_acc_passthrough(self.packer, CS.acc))
 
 
-    # send steering command (nothing to the TI2 before first contact)
-    if not ti2_silent:
-      can_sends.extend(mazdacan.create_steering_control(
-        self.packer, self.CP, self.frame, apply_torque, CS.cam_lkas,
-        ti_apply_torque if self.CP.flags & MazdaSafetyFlags.TORQUE_INTERCEPTOR else None))
+    # send steering command
+    can_sends.extend(mazdacan.create_steering_control(
+      self.packer, self.CP, self.frame, apply_torque, CS.cam_lkas,
+      ti_apply_torque if self.CP.flags & MazdaSafetyFlags.TORQUE_INTERCEPTOR else None,
+      steer_feel=self.ti2_steer_feel))
     if _projection is not None and len(can_sends) > 0:
       # only an actual steering packet counts as steering evidence (a trailing
       # cruise-button or HUD packet must not be mislabeled as such)

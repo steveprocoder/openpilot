@@ -19,6 +19,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"RadarInterceptorEnabled", {PERSISTENT, BOOL}},
     {"TorqueInterceptorEnabled", {PERSISTENT, BOOL, "0"}},
     {"MazdaSteerTorqueScale", {PERSISTENT, FLOAT, "1.0"}},
+    {"MazdaTi2SteerFeel", {PERSISTENT, FLOAT, "1.0"}},
     {"WarningImmediateVolume", {PERSISTENT, INT}},
     {"WarningSoftVolume", {PERSISTENT, INT}},
     {"RefuseVolume", {PERSISTENT, INT}},
@@ -40,9 +41,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"DeveloperUI", {PERSISTENT, BOOL, "0"}},
     {"LatSmoothSeconds", {PERSISTENT, FLOAT}},
     {"SubaruSmoothingContext", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BYTES}},
-    // Mazda TI2: set by the car controller at first contact, read by the on-screen TI2 notices.
-    {"MazdaTi2Contacted", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
-    {"MazdaTi2WaitingWiggle", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"SubaruAvhStartup", {PERSISTENT, BOOL, "0"}},
     {"SubaruStopStartOff", {PERSISTENT, BOOL, "0"}},
     {"SubaruSNG", {PERSISTENT, BOOL, "0"}},

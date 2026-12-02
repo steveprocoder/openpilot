@@ -4,8 +4,6 @@ from opendbc.car import DT_CTRL, structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.interfaces import MAX_CTRL_SPEED
 from opendbc.car.toyota.values import ToyotaFlags
-from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.mazda.values import TI2_FIRST_CONTACT_SPEED_MPH, TI2_FIRST_CONTACT_MIN_UPTIME_S, TI2_FIRST_CONTACT_REQUIRE_WIGGLE
 
 from openpilot.selfdrive.selfdrived.events import Events
 
@@ -36,31 +34,6 @@ class CarEvents:
     mazda_ti2 = CP.brand == 'mazda' and bool(int(CP.flags) & int(MazdaSafetyFlags.GEN2 | MazdaSafetyFlags.GEN3))
     self.ti2_startup_frames = 0
     self.ti2_startup_over = not mazda_ti2
-    # The controller sends the TI2 nothing until the car first reaches this speed, so the
-    # start-up fault lasts until then; keep the alert temporary for that whole wait.
-    self.ti2_contacted = not mazda_ti2 or (TI2_FIRST_CONTACT_SPEED_MPH <= 0 and TI2_FIRST_CONTACT_MIN_UPTIME_S <= 0 and
-                                           not TI2_FIRST_CONTACT_REQUIRE_WIGGLE)
-    self.ti2_waiting_wiggle_live = False
-    # First contact is decided by the car controller (speed + TI2 uptime); it publishes the exact
-    # moment in the MazdaTi2Contacted param, read here ten times a second while it matters.
-    self.ti2_frames = 0
-    self.ti2_contacted_live = False
-    # Small on-screen notice from start-up until the TI2 reports healthy after first contact.
-    self.ti2_notice_pending = mazda_ti2 and (TI2_FIRST_CONTACT_SPEED_MPH > 0 or TI2_FIRST_CONTACT_MIN_UPTIME_S > 0 or
-                                             TI2_FIRST_CONTACT_REQUIRE_WIGGLE)
-    self.ti2_notice_contacted = False
-
-  def _ti2_contact_ready(self, CS) -> bool:
-    """True once the car controller has made first contact with the TI2."""
-    if not self.ti2_contacted_live and self.ti2_frames % 10 == 0:
-      try:
-        from openpilot.common.params import Params
-        params = Params()
-        self.ti2_contacted_live = params.get_bool("MazdaTi2Contacted")
-        self.ti2_waiting_wiggle_live = params.get_bool("MazdaTi2WaitingWiggle")
-      except Exception:
-        self.ti2_contacted_live = False
-    return self.ti2_contacted_live
 
   def _ti2_startup(self, CS) -> bool:
     """Mazda TI2 power-up: a steering fault present from the first valid sample.
@@ -75,10 +48,6 @@ class CarEvents:
     """
     if self.ti2_startup_over:
       return False
-    if not self.ti2_contacted:
-      if not self._ti2_contact_ready(CS):
-        return CS.steerFaultPermanent  # still waiting for first contact: no timer, no early end
-      self.ti2_contacted = True
     if (CS.canValid and not CS.steerFaultPermanent or CS.cruiseState.enabled or
         self.ti2_startup_frames >= int(TI2_STARTUP_SECONDS / DT_CTRL)):
       self.ti2_startup_over = True
@@ -251,21 +220,7 @@ class CarEvents:
       self.no_steer_warning = False
       self.silent_steer_warning = False
     # The fault itself is unchanged (arming stays refused); see _ti2_startup.
-    self.ti2_frames += 1
     ti2_startup = self._ti2_startup(CS)
-    if self.ti2_notice_pending:
-      if not self.ti2_notice_contacted and self._ti2_contact_ready(CS):
-        self.ti2_notice_contacted = True
-      if self.ti2_notice_contacted and CS.canValid and not CS.steerFaultPermanent:
-        self.ti2_notice_pending = False  # TI2 healthy: notice ends for this drive
-      elif self.ti2_notice_contacted:
-        events.add(EventName.ti2Connecting)
-      elif self.ti2_waiting_wiggle_live:
-        events.add(EventName.ti2WaitingForWiggle)
-      elif CS.vEgo < TI2_FIRST_CONTACT_SPEED_MPH * CV.MPH_TO_MS:
-        events.add(EventName.ti2WaitingForSpeed)
-      else:
-        events.add(EventName.ti2WaitingForStartup)
     if CS.steerFaultPermanent:
       events.add(EventName.steerTempUnavailable if ti2_startup else EventName.steerUnavailable)
 
