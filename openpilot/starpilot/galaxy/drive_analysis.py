@@ -25,7 +25,7 @@ MAX_ANALYSIS_SECONDS = 30.0
 MAX_PAIR_SECONDS = 1.0
 MAX_SPEED_MPS = 70.0
 MAX_ROUTE_COMPRESSED_BYTES = 256 * 1024 * 1024
-ANALYSIS_VERSION = 5
+ANALYSIS_VERSION = 6  # 6: accept one forward clock correction (stale clock at cold boot)
 MAX_MODEL_METADATA_SECONDS = 4.0
 DISTRACTED_EVENT = 'driverDistracted2'
 UNRESPONSIVE_EVENT = 'driverUnresponsive3'
@@ -286,6 +286,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
     coverage_gap = False
     end_of_route = False
     clocks_offset = None
+    clocks_corrected = False
     model = None
     model_outputs = []
     model_loads = []
@@ -322,7 +323,12 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
           wall = int(event.clocks.wallTimeNanos)
           if 946684800 * 1_000_000_000 <= wall <= (datetime.now(UTC).timestamp() + 86400) * 1_000_000_000:
             offset = (wall - stamp) / 1e9
-            if clocks_offset is not None and abs(offset - clocks_offset) > 5:
+            if clocks_offset is not None and offset - clocks_offset > 5 and not clocks_corrected:
+              # After a cold boot the device clock starts from a stale time and is set forward once
+              # (GPS/NTP) early in the drive. Trust the corrected clock; earlier samples were unsynced.
+              clocks_offset = offset
+              clocks_corrected = True
+            elif clocks_offset is not None and abs(offset - clocks_offset) > 5:
               raise _Incomplete('Conflicting logged wall clocks')
             clocks_offset = offset if clocks_offset is None else clocks_offset
         elif kind == 'initData' and model is None:
