@@ -7,6 +7,13 @@ Reset and migration actions additionally require a parked vehicle.
 
 from __future__ import annotations
 
+from openpilot.starpilot.ui.feature_profile_edit import (
+  edit_document,
+  PRESETS as PRESETS,
+  PROFILE_NAMES as PROFILE_NAMES,
+  DOCUMENT_PROFILE_NAMES as DOCUMENT_PROFILE_NAMES,
+)
+
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import replace
@@ -17,24 +24,31 @@ from openpilot.starpilot.lateral.pause import KEYS as LATERAL_PAUSE_KEYS
 from openpilot.starpilot.lateral.lane_centering import STRENGTH_BASELINE, STRENGTH_MAX
 
 from opendbc.car.structs import car
+from openpilot.common.hardware import HARDWARE
 from openpilot.common.params import UnknownKeyName
 from openpilot.starpilot.longitudinal.accel_profile import A_CRUISE_MAX_VALS_TRAFFIC_ALL, interpolate_accel_profile
 from openpilot.starpilot.longitudinal.profile_runtime import TRAFFIC_CRUISE_BRAKE_MAGNITUDE
 from openpilot.starpilot.longitudinal.lead_approach_runtime import KEY as LEAD_APPROACH_KEY
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import KEY as LEAD_TAKEOFF_KEY
-from openpilot.starpilot.longitudinal.encouragement import KEY as NUDGE_KEY
+from openpilot.starpilot.longitudinal.encouragement import BOOST_KEYS, KEY as NUDGE_KEY
+from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY
+from openpilot.selfdrive.car.cruise import LOW_SPEED_CRUISE_ON_SET
 from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SELECTION_KEY, save_selection
 
 from openpilot.starpilot.longitudinal.profile_document import (
-  ACCELERATION_PRESETS, ACCELERATION_SPEEDS_MPH, BRAKING_PRESETS, FOLLOWING_PRESETS, CURVE_BOUNDS,
-  DEFAULT_DECELERATION_PROFILE, MAX_EXTRA_STOPPED_GAP_M, PERSONALITY_PROFILES_PARAM, default_personality_profiles, initial_custom_curve,
-  FOLLOWING_SPEEDS_MPH, is_truck_fingerprint,
+  ACCELERATION_SPEEDS_MPH, CURVE_BOUNDS,
+  DEFAULT_DECELERATION_PROFILE, MAX_EXTRA_STOPPED_GAP_M, PERSONALITY_PROFILES_PARAM, default_personality_profiles, FOLLOWING_SPEEDS_MPH, is_truck_fingerprint,
   personality_reference_curves, serialize_personality_profiles,
-  update_personality_profile, profile_document,
   synchronise_profile_document_enabled,
 )
+from openpilot.starpilot.ui.feature_defaults import (
+  AGGRESSIVE_COOLING_DESCRIPTION as AGGRESSIVE_COOLING_DESCRIPTION,
+  AGGRESSIVE_COOLING_KEY as AGGRESSIVE_COOLING_KEY,
+  BOOL_DEFAULTS as BOOL_DEFAULTS,
+  FLOAT_SPECS as FLOAT_SPECS,
+)
 from openpilot.starpilot.ui.feature_settings_state import (
-  FeaturePage, FeatureRow, FeatureSettingsRequest, FeatureSettingsState, SLC_CONFIRM_ACTIONS, SLC_OFFSET_KEYS, TORQUE_CONFIRM_ACTIONS,
+  FeaturePage, FeatureRow, FeatureSettingsRequest, FeatureSettingsState, SettingLevel, SLC_CONFIRM_ACTIONS, SLC_OFFSET_KEYS, TORQUE_CONFIRM_ACTIONS,
 )
 from openpilot.starpilot.speed_limits.offset_document import MPH_TO_MPS
 from openpilot.starpilot.speed_limits.runtime_settings import (
@@ -42,6 +56,9 @@ from openpilot.starpilot.speed_limits.runtime_settings import (
   PEDAL_OVERRIDE_BYTES, PEDAL_OVERRIDE_CHOICES, PEDAL_OVERRIDE_KEY, SOURCE_PRIORITY_KEYS, WHEEL_OVERRIDE_KEY, PedalOverride,
 )
 from openpilot.starpilot.aol.vehicle import policy_for as aol_policy_for
+from openpilot.starpilot.car.hyundai import software_cruise_settings as hyundai_software_cruise
+from openpilot.starpilot.car.subaru import software_cruise_settings as subaru_software_cruise
+from openpilot.starpilot.car.volkswagen.preferences import MUTE_CLUSTER_TAKEOVER, cluster_takeover_mute_supported
 from openpilot.starpilot.feature_capabilities import longitudinal_supported as feature_longitudinal_supported
 from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, LEGACY_KEYS
 from openpilot.starpilot.ui.torque_feature import TorqueFeature
@@ -49,16 +66,23 @@ from openpilot.starpilot.ui.controller_feature import ControllerFeature, SETUP_A
 from openpilot.starpilot.ui.slc_offset_feature import SlcOffsetOwner
 from openpilot.starpilot.ui.slc_policy_feature import SLC_ADVANCE_CHOICES, policy_rows
 from openpilot.starpilot.longitudinal.profile_preferences import read_document_value, read_profile_health
-from openpilot.starpilot.ui.long_profile_feature import (LongProfileFeature, is_long_confirm_action, VALUE_HELP, CATEGORY_HELP,
-                                                       preset_label, preset_value)
+from openpilot.starpilot.ui.long_profile_feature import (
+  LongProfileFeature,
+  is_long_confirm_action,
+  VALUE_HELP,
+  CATEGORY_HELP,
+  preset_label,
+  preset_value,
+)
 from openpilot.starpilot.ui.traffic_feature import TrafficFeature, EDIT_KEYS as TRAFFIC_EDIT_KEYS
+from openpilot.starpilot.ui.cruise_steps_feature import CRUISE_KEYS, apply_cruise, apply_reverse_cruise, cruise_rows
 from openpilot.starpilot.ui.lane_change_feature import LaneChangeFeature, KEYS as LANE_CHANGE_KEYS
 from openpilot.starpilot.ui.conditional_feature import BUTTON_PREFIX, ConditionalFeature
 from openpilot.starpilot.saved_source import read_saved
-from openpilot.starpilot.ui.wheel_feature import WheelFeature, PREFIX as WHEEL_PREFIX
+from openpilot.starpilot.ui.wheel_feature import PREFIX as WHEEL_PREFIX
 from openpilot.starpilot.longitudinal.output_max import KEY as OUTPUT_MAX_KEY
 from openpilot.starpilot.ui.tesla_coop_feature import TeslaCoopFeature
-from openpilot.starpilot.ui.tesla_screen_feature import TeslaScreenFeature, KEYS as TESLA_SCREEN_KEYS
+from openpilot.starpilot.ui.tesla_rows import TeslaVehicleRows, TeslaWheelRows, KEYS as TESLA_SCREEN_KEYS
 from openpilot.starpilot.ui.ford_bluepilot_feature import FordBluePilotFeature, KEYS as FORD_BLUEPILOT_KEYS
 from openpilot.starpilot.ui.ford_cluster_feature import FordClusterFeature
 from openpilot.starpilot.ui.ford_rear_fog_feature import FordRearFogFeature
@@ -72,60 +96,24 @@ from openpilot.starpilot.panda_wake import KEYS as PANDA_WAKE_KEYS
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.curve_speed.preferences import (
   DOCUMENT_KEY as CURVE_DOCUMENT_KEY, LEGACY_KEY as CURVE_LEGACY_KEY,
-  MASTER_KEY as CURVE_MASTER_KEY, NO_LEAD_KEY as CURVE_NO_LEAD_KEY,
+  MASTER_KEY as CURVE_MASTER_KEY, NO_LEAD_KEY as CURVE_NO_LEAD_KEY, GENTLE_KEY,
   DOCUMENT_LIMIT as CURVE_DOCUMENT_LIMIT, read_learning,
 )
 from openpilot.starpilot.curve_speed.actions import ACTION_KEYS as CURVE_ACTION_KEYS, apply_learning, learning_snapshot
-
-
 from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_cruise_capability
 
 
-GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, "DisengageOnAccelerator"))
+GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET,
+                                     "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
 
-BOOL_DEFAULTS = {
-  "GMPedalLongitudinal": False,
-  "TorqueInterceptorEnabled": False, "RadarInterceptorEnabled": False, "NoMRCC": False,
-  "NoFSC": False, "BlendedACC": True, "ManualTransmission": False, "MazdaSmoothSteerRequest": False, "ForceStops": True, "AlwaysAllowUploads": False, "TurnAssist": True,
-  "SubaruAvhStartup": False,
-  "SubaruStopStartOff": False,
-  "SubaruSNG": False,
-  "SubaruRedneckCruise": False,
-  "ReverseCruise": False, "ToyotaAutoHold": False, "SNGHack": False, "JeepBrakeHold": False, "VoltSNG": False, "GMAutoHold": False, "VoltOnePedalMode": False,
-  "RemapCancelToDistance": False, "LongPitch": True, "DisableOpenpilotLongitudinal": False,
-  "SpeedLimitController": False, "ShowSpeedLimits": True,
-  "SLCOnEngage": False,
-  WHEEL_OVERRIDE_KEY: False,
-  "PauseLateralOnSignal": False,
-  "LaneCentering": True, "LaneCenteringPauseOnSignal": True,
-  "CustomPersonalities": False, PLANNER_SELECTION_KEY: True,
-  LEAD_APPROACH_KEY: False,
-  LEAD_TAKEOFF_KEY: False,
-  NUDGE_KEY: True,
-  "DisengageOnAccelerator": False,
-  CURVE_MASTER_KEY: False, CURVE_NO_LEAD_KEY: False,
-  "ShowCSCStatus": False,
-  "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False,
-}
-FLOAT_SPECS = {
-  "ForceStopDistanceOffset": (-20, 20, 1, "ft"),
-  # Mazda: TI2 steering feel (driver-torque assist multiplier) and steering gain (torque table scale).
-  "MazdaTi2SteerFeel": (0.8, 1.5, 0.05, "x"),
-  "MazdaSteerTorqueScale": (0.8, 1.5, 0.05, "x"),
-  "LaneCenterOffset": (-0.3, 0.3, 0.01, "m"),
-  "LaneCenteringE2EAuthority": (0.0, 1.0, 0.05, "fraction"),
-  "LaneCenteringStrength": (0.5, STRENGTH_MAX, 0.015, "fraction"),
-  **{f"{name}{suffix}": (0.5, 3.0, 0.05, "s")
-     for name in ("Aggressive", "Standard", "Relaxed") for suffix in ("Follow", "FollowHigh")},
-  **{f"{name}{suffix}": (25.0, 200.0, 5.0, "%")
-     for name in ("Aggressive", "Standard", "Relaxed")
-     for suffix in ("JerkAcceleration", "JerkDeceleration", "JerkDanger", "JerkSpeedDecrease", "JerkSpeed")},
-}
+
+def cooling_available() -> bool:
+  return HARDWARE.get_device_type() in ("tici", "tizi")
+
+DRIVE_MODE_KEYS = ("DriveModeProfiles", "DriveModeAcceleration", "DriveModeDeceleration")
+
 SLC_PRIORITY, SLC_SECONDARY, SLC_TERTIARY = SOURCE_PRIORITY_KEYS
 LONG_PREFIX = "profile:"
-PRESETS = {"acceleration": ACCELERATION_PRESETS, "braking": BRAKING_PRESETS, "following": FOLLOWING_PRESETS}
-PROFILE_NAMES = ("aggressive", "standard", "relaxed")
-DOCUMENT_PROFILE_NAMES = ("traffic", *PROFILE_NAMES)
 AOL_BUTTONS = ("LKASButtonControl", "MainCruiseButtonControl", "DistanceButtonControl",
                "LongDistanceButtonControl", "VeryLongDistanceButtonControl")
 AOL_DISTANCE_BUTTONS = AOL_BUTTONS[2:]
@@ -137,8 +125,7 @@ TORQUE_NUMBERS = LEGACY_KEYS
 LANE_LIVE_KEYS = frozenset(("LaneCentering", "LaneCenteringPauseOnSignal", "LaneCenterOffset",
                             "LaneCenteringE2EAuthority", "LaneCenteringStrength"))
 CURVE_KEYS = frozenset((CURVE_MASTER_KEY, CURVE_NO_LEAD_KEY))
-CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus"}
-CRUISE_KEYS = frozenset(("CustomCruise", "CustomCruiseLong"))
+CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus", GENTLE_KEY}
 
 
 class FeatureSettingsOwner:
@@ -149,8 +136,10 @@ class FeatureSettingsOwner:
                configuration_longitudinal: Callable[[], bool] = lambda: False,
                configuration_vehicle: Callable[[], bool] = lambda: False,
                galaxy: Callable[[], bool] = lambda: False,
-               maps_available: Callable[[], bool] | None = None):
+               maps_available: Callable[[], bool] | None = None,
+               learning_messages: Callable[[], object | None] = lambda: None):
     self.params = params
+    self.learning_messages = learning_messages
     self._galaxy = galaxy
     self._snapshot_reads: ContextVar[dict[tuple[str, int], tuple[bytes | None, bool]] | None] = ContextVar(
       "feature_snapshot_reads", default=None)
@@ -172,7 +161,7 @@ class FeatureSettingsOwner:
                                       repair_parked=lambda: self.authority("parked_preferences"),
                                       configuration_longitudinal=self.configuration_longitudinal)
     self.long_profiles = LongProfileFeature(self)
-    self.tesla_screen = TeslaScreenFeature(self)
+    self.tesla_screen = TeslaVehicleRows(self)
     self.tesla_coop = TeslaCoopFeature(self)
     from openpilot.starpilot.ui.gm_cancel_remap_feature import GmCancelRemapFeature
     self.gm_cancel_remap = GmCancelRemapFeature(self)
@@ -186,10 +175,10 @@ class FeatureSettingsOwner:
     self.volt_radar = VoltRadarFeature(self, galaxy=galaxy)
     self.panda_wake = PandaWakeFeature(self, galaxy=galaxy)
     self.traffic_profiles = TrafficFeature(self)
-    self.lane_changes = LaneChangeFeature(params, authority, vehicle_fingerprint, self.vehicle_params,
-                                          configuration_longitudinal=self.configuration_longitudinal)
+    self.lane_changes = LaneChangeFeature(
+      params, authority, vehicle_fingerprint, self.vehicle_params, configuration_longitudinal=self.configuration_longitudinal)
     self.conditional = ConditionalFeature(self)
-    self.wheel = WheelFeature(self)
+    self.wheel = TeslaWheelRows(self)
 
   def _source_capability(self) -> tuple[bool, bool]:
     return bool(self.vision_development()), bool(self.maps_available())
@@ -241,7 +230,7 @@ class FeatureSettingsOwner:
       ('Off', 'On') if valid else (), default_value='Off', capability=capability, vehicle_fingerprint=self.vehicle_fingerprint(),
       available=valid and parked and self.authority('parked_preferences') and self.authority('preferences'),
       reason='Let StarPilot control acceleration and braking instead of factory ACC. ' +
-             'Takes effect next drive. May disable factory Automatic Emergency Braking.'),)
+             'Takes effect next drive. May disable factory Automatic Emergency Braking.', level=SettingLevel.ADVANCED),)
 
   def _apply_alpha_long(self, request):
     from openpilot.starpilot.saved_document import commit_exact
@@ -268,6 +257,12 @@ class FeatureSettingsOwner:
       return None
     try:
       from openpilot.starpilot.lateral.torque_runtime import production_supported_cp
+      if group == "gain" and cp.lateralTuning.which() == "pid":
+        from openpilot.starpilot.lateral.gain_runtime import gain_supported, pid_gain_basis
+        if gain_supported(cp):
+          basis = pid_gain_basis(cp)
+          return (str(cp.carFingerprint), str(cp.brand), str(cp.steerControlType), "pid", bool(cp.dashcamOnly),
+                  *basis.torque_basis, str(cp.carVin) if getattr(cp, "carVin", None) else None, basis.source_table)
       if group == "torque" and production_supported_cp(cp):
         tune = cp.lateralTuning.torque
         return (str(cp.carFingerprint), str(cp.brand), str(cp.steerControlType), str(cp.lateralTuning.which()),
@@ -314,12 +309,13 @@ class FeatureSettingsOwner:
     return False
 
   def _bolt_disable_capability(self) -> tuple | None:
-    from openpilot.starpilot.vehicle_preferences import bolt_disable_supported
+    from openpilot.starpilot.vehicle_preferences import bolt_disable_supported, toyota_disable_long_supported
     from opendbc.car.gm.startup_preferences import disable_long_supported
     cp = self.vehicle_params()
     try:
       from opendbc.car.volkswagen.meb_modes import supported as meb_stock_supported
-      if cp is None or not (bolt_disable_supported(cp) or disable_long_supported(cp) or meb_stock_supported(cp)):
+      if cp is None or not (bolt_disable_supported(cp) or disable_long_supported(cp) or meb_stock_supported(cp) or
+                            toyota_disable_long_supported(cp)):
         return None
       return (str(cp.carFingerprint), str(cp.brand), bool(cp.openpilotLongitudinalControl),
               bool(cp.pcmCruise), int(cp.flags),
@@ -387,10 +383,6 @@ class FeatureSettingsOwner:
     from openpilot.starpilot.car.subaru.sng_settings import capability
     return capability(self)
 
-  def _subaru_software_capability(self):
-    from openpilot.starpilot.car.subaru.software_cruise_settings import capability
-    return capability(self)
-
   def _gm_stop_capability(self, key: str) -> tuple | None:
     from opendbc.car.gm.values import CAR
     from openpilot.starpilot.vehicle_selection import read_selection
@@ -417,6 +409,25 @@ class FeatureSettingsOwner:
               self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
     return commit_exact(self.params, key=request.key, max_bytes=128, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".gm-stop-").verified
+
+  def _mqb_cluster_takeover_capability(self) -> tuple | None:
+    cp = self.vehicle_params()
+    if not cluster_takeover_mute_supported(cp):
+      return None
+    return (str(cp.carFingerprint), str(cp.carVin), int(cp.flags),
+            tuple((str(config.safetyModel), int(config.safetyParam)) for config in cp.safetyConfigs))
+
+  def _apply_mqb_cluster_takeover(self, request: FeatureSettingsRequest) -> bool:
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+
+    def authorized() -> bool:
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and request.capability == self._mqb_cluster_takeover_capability() and
+              self.authority("vehicle") and self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
+
+    return commit_exact(self.params, key=MUTE_CLUSTER_TAKEOVER, max_bytes=8, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".mqb-cluster-").verified
 
   def _jeep_hold_capability(self):
     from opendbc.car.chrysler.brake_hold import brake_hold_supported
@@ -458,6 +469,25 @@ class FeatureSettingsOwner:
     return commit_exact(self.params, key="SNGHack", max_bytes=8, expected=request.expected,
                         raw=b"1" if request.value == "On" else b"0", authorized=authorized,
                         temp_prefix=".toyota-sng-").verified
+
+  def _enhanced_bsm_capability(self) -> tuple | None:
+    from opendbc.car.toyota.enhanced_bsm import supported
+    cp = self.vehicle_params()
+    if cp is None or not supported(cp):
+      return None
+    return (str(cp.carFingerprint), str(cp.carVin), int(cp.flags), int(cp.safetyConfigs[0].safetyParam))
+
+  def _apply_enhanced_bsm(self, request: FeatureSettingsRequest) -> bool:
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+
+    def authorized() -> bool:
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and request.capability == self._enhanced_bsm_capability() and
+              self.authority("vehicle") and self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
+
+    return commit_exact(self.params, key="ToyotaEnhancedBsm", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".toyota-bsm-").verified
 
   def _auto_hold_capability(self) -> tuple | None:
     from opendbc.car.toyota.interface import toyota_auto_hold_supported
@@ -508,83 +538,6 @@ class FeatureSettingsOwner:
                           authorized=authorized, temp_prefix=".global-preference-")
     return result.committed and result.verified
 
-  def _cruise_rows(self, configurable: bool) -> list[FeatureRow]:
-    software_capability = self._cruise_capability()
-    toyota_capability = toyota_cruise_capability(self.vehicle_params())
-    capability = software_capability or toyota_capability
-    group = "toyota_cruise" if toyota_capability is not None else "long"
-    allowed = configurable and capability is not None and self.authority(group)
-    unit_value, unit_raw, unit_valid = self._value("IsMetric")
-    unit_valid = unit_valid and unit_value in ("0", "1") and self._readable("IsMetric")
-    unit = "km/h" if unit_value == "1" else "mph"
-    reason = "Requires StarPilot cruise speed control" if capability is None else "Requires a compatible cruise configuration"
-    rows = []
-    if toyota_capability is not None:
-      value, raw, valid = self._value("ReverseCruise")
-      rows.append(FeatureRow("ReverseCruise", "Swap Toyota Cruise Steps", "On" if value == "1" else "Off" if value == "0" else "Invalid saved value",
-                             raw, ("Off", "On") if valid else (), available=allowed and valid,
-                             reason="Short press changes set speed by 5; hold changes it by 1",
-                             capability=toyota_capability, dependencies=()))
-      return rows
-    for key, label, default in (("CustomCruise", "Short press", 1.0), ("CustomCruiseLong", "Hold", 5.0)):
-      value, raw, valid = self._value(key)
-      try:
-        number = float(value)
-        valid = valid and self._readable(key) and math.isfinite(number) and 1.0 <= number <= 150.0
-      except ValueError:
-        valid = False
-        number = default
-      rows.append(FeatureRow(key, label, f"{number:g}" if valid else "Invalid saved value", raw,
-                             step=1.0 if valid else 0.0, minimum=1.0, maximum=150.0 if unit_value == "1" else 99.0,
-                             unit=unit if unit_valid else "", available=allowed and valid and unit_valid,
-                             reason="Invalid saved value or units" if not valid or not unit_valid else
-                                    "Used when StarPilot controls cruise speed" if allowed else reason,
-                             capability=capability, dependencies=(("IsMetric", unit_raw),),
-                             display_unit=unit if unit_valid else "", default_value=str(default)))
-    return rows
-
-  def _apply_cruise(self, request: FeatureSettingsRequest) -> bool:
-    key = request.key
-    if key not in CRUISE_KEYS or not request.confirmation:
-      return False
-    def authorized() -> bool:
-      if (not request.vehicle_fingerprint or self.vehicle_fingerprint() != request.vehicle_fingerprint or
-          request.capability is None or request.capability != (self._cruise_capability() or toyota_cruise_capability(self.vehicle_params())) or
-          not self.authority("long")):
-        return False
-      raw, readable = read_saved(self.params, key, 128)
-      if not readable or raw != request.expected:
-        return False
-      if self._cruise_capability() is None:
-        return False
-      units, units_readable = read_saved(self.params, "IsMetric", 8)
-      return (units_readable and units in (None, b"0", b"1") and
-              request.dependencies == (("IsMetric", units),) and
-              request.display_unit == ("km/h" if units == b"1" else "mph"))
-    if not authorized():
-      return False
-    try:
-      number = float(request.value)
-    except ValueError:
-      return False
-    upper = 150.0 if request.display_unit == "km/h" else 99.0
-    if not math.isfinite(number) or not 1.0 <= number <= upper:
-      return False
-    encoded = str(number).encode()
-    return commit_exact(self.params, key=key, max_bytes=128, raw=encoded, expected=request.expected,
-                        authorized=authorized, temp_prefix=".cruise-interval-").verified
-
-  def _apply_reverse_cruise(self, request):
-    if request.value not in ("On", "Off"):
-      return False
-    def authorized():
-      cap = toyota_cruise_capability(self.vehicle_params())
-      return bool(cap is not None and request.capability == cap and self.authority("toyota_cruise") and
-                  request.vehicle_fingerprint == self.vehicle_fingerprint() and request.dependencies == ())
-    return commit_exact(self.params, key="ReverseCruise", max_bytes=8, expected=request.expected,
-                        raw=b"1" if request.value == "On" else b"0", authorized=authorized,
-                        temp_prefix=".toyota-cruise-").verified
-
   def _dependents(self, *keys: str) -> tuple[tuple[str, bytes | None], ...]:
     return tuple((key, self._raw(key)) for key in keys)
 
@@ -604,9 +557,10 @@ class FeatureSettingsOwner:
     value = 0.0 if source is None else self._finite(source)
     return value, value is not None and 0.0 <= value <= 100.0, canonical, legacy
 
-  def _read_saved(self, key: str, limit: int) -> tuple[bytes | None, bool]:
-    # One assembly observes one complete source per key. Actions and the next
-    # assembly always read the filesystem again, including unreadable sources.
+  def _read_saved(self, key: str, limit: int | None = None) -> tuple[bytes | None, bool]:
+    if limit is None:
+      limit = 65536 if key == PERSONALITY_PROFILES_PARAM else 16384 if key == DOCUMENT_KEY else (
+        CURVE_DOCUMENT_LIMIT if key in (CURVE_DOCUMENT_KEY, CURVE_LEGACY_KEY) else 128)
     reads = self._snapshot_reads.get()
     def read():
       try:
@@ -621,14 +575,10 @@ class FeatureSettingsOwner:
     return reads[identity]
 
   def _raw(self, key: str) -> bytes | None:
-    limit = 65536 if key == PERSONALITY_PROFILES_PARAM else 16384 if key == DOCUMENT_KEY else \
-      CURVE_DOCUMENT_LIMIT if key in (CURVE_DOCUMENT_KEY, CURVE_LEGACY_KEY) else 128
-    return self._read_saved(key, limit)[0]
+    return self._read_saved(key)[0]
 
   def _readable(self, key: str) -> bool:
-    limit = 65536 if key == PERSONALITY_PROFILES_PARAM else 16384 if key == DOCUMENT_KEY else \
-      CURVE_DOCUMENT_LIMIT if key in (CURVE_DOCUMENT_KEY, CURVE_LEGACY_KEY) else 128
-    return self._read_saved(key, limit)[1]
+    return self._read_saved(key)[1]
 
   def _default(self, key: str) -> str:
     if key == "AlwaysOnLateral":
@@ -657,15 +607,16 @@ class FeatureSettingsOwner:
     except (OSError, ValueError, UnknownKeyName):
       return "invalid saved value", b"", False
 
-  def _bool_row(self, key: str, label: str, allowed: bool, reason: str = "") -> FeatureRow:
+  def _bool_row(self, key: str, label: str, allowed: bool, reason: str = "", *, level: SettingLevel | None = None) -> FeatureRow:
     value, raw, valid = self._value(key)
     return FeatureRow(key, label, value if value not in ("0", "1") else ("On" if value == "1" else "Off"), raw,
                       ("Off", "On") if valid and value in ("0", "1") else (), available=allowed and valid and value in ("0", "1"),
-                      default_value="On" if self._default(key) == "1" else "Off",
+                      level=level, default_value="On" if self._default(key) == "1" else "Off",
                       reason="Invalid saved value" if not valid or value not in ("0", "1") else
                       reason if allowed else "Unavailable with the current vehicle or feature settings")
 
-  def _number_row(self, key: str, label: str, allowed: bool, *, scale: float = 1.0, unit: str | None = None) -> FeatureRow:
+  def _number_row(self, key: str, label: str, allowed: bool, *, scale: float = 1.0, unit: str | None = None,
+                  level: SettingLevel | None = None) -> FeatureRow:
     low, high, step, stored_unit = FLOAT_SPECS[key]
     value, raw, valid = self._value(key)
     try:
@@ -682,7 +633,7 @@ class FeatureSettingsOwner:
     return FeatureRow(key, label, str(round(number * scale, 3)) if valid else f"Saved {value}", raw,
                       step=step * scale if valid else 0.0, minimum=low * scale, maximum=high * scale,
                       unit=unit or stored_unit, available=allowed and valid,
-                      default_value=default_value,
+                      default_value=default_value, level=level,
                       reason="Invalid saved value" if not valid else "" if allowed else "Unavailable with the current vehicle or feature settings")
 
   def _with_default(self, row: FeatureRow) -> FeatureRow:
@@ -786,7 +737,7 @@ class FeatureSettingsOwner:
     row = self._bool_row("TurnAssist", "Turn Assist", configurable and self.authority("torque") and supported and capability is not None)
     return replace(row, capability=capability, dependencies=(),
                    reason=row.reason if row.value not in ("On", "Off") else
-                          ("Uses steering-angle feedback during rolling low-speed turns, above about 0.1 mph or the vehicle minimum. " +
+                          ("Unlocks assistance for a signaled turn once speed reaches 2 mph or less. Existing steering limits still apply. " +
                            "Never at standstill. Applies next drive.") if row.available else
                           "Turn Assist is available on supported vehicles when settings can be changed")
 
@@ -804,6 +755,53 @@ class FeatureSettingsOwner:
     result = commit_exact(self.params, key="TurnAssist", max_bytes=128,
                           raw=b"1" if request.value == "On" else b"0", expected=raw,
                           authorized=authorized, temp_prefix=".turn-assist-")
+    return result.committed and result.verified
+
+  def _highway_smoothing_capability(self) -> tuple | None:
+    from openpilot.starpilot.feature_capabilities import lateral_supported
+    cp = self.vehicle_params()
+    if cp is None or not lateral_supported(cp):
+      return None
+    return (cp.carFingerprint, cp.lateralTuning.which(), str(cp.steerControlType), cp.passive, cp.dashcamOnly, cp.notCar,
+            tuple((str(config.safetyModel), int(config.safetyParam)) for config in cp.safetyConfigs))
+
+  def _highway_smoothing_row(self, configurable: bool) -> FeatureRow:
+    from openpilot.selfdrive.controls.lib.highway_correction_gain import KEY, MAX_SETTING, MIN_SETTING
+    capability = self._highway_smoothing_capability()
+    value, raw, valid = self._value(KEY)
+    try:
+      number = float(value)
+      valid = valid and self._readable(KEY) and math.isfinite(number) and MIN_SETTING <= number <= MAX_SETTING
+    except ValueError:
+      valid, number = False, MAX_SETTING
+    strength = (MAX_SETTING - number) * 100 / (MAX_SETTING - MIN_SETTING)
+    allowed = configurable and self.authority("torque") and capability is not None
+    return FeatureRow(KEY, "Highway Smoothing", f"{strength:.0f}" if valid else "Invalid saved value", raw,
+                      step=1.0 if valid else 0., minimum=0., maximum=100., unit="%",
+                      available=allowed and (valid or self.authority("parked_preferences") and self._readable(KEY)),
+                      repair_value="0" if not valid else "", default_value="0",
+                      vehicle_fingerprint=self.vehicle_fingerprint(), capability=capability,
+                      reason="Reduces small steering corrections on highways above about 40 mph. 0% is off; higher values add more smoothing.",
+                      level=SettingLevel.ADVANCED)
+
+  def _apply_highway_smoothing(self, request: FeatureSettingsRequest) -> bool:
+    from openpilot.selfdrive.controls.lib.highway_correction_gain import KEY, MAX_SETTING, MIN_SETTING
+    def authorized():
+      row = self._highway_smoothing_row(self.authority("preferences"))
+      return (row.available and (not row.repair_value or request.value == row.repair_value) and
+              row.capability == request.capability and row.vehicle_fingerprint == request.vehicle_fingerprint and
+              row.source == request.expected and request.related_source is None and not request.direction)
+    if not authorized():
+      return False
+    try:
+      number = float(request.value)
+    except ValueError:
+      return False
+    if not math.isfinite(number) or not 0.0 <= number <= 100.0:
+      return False
+    gain_setting = MAX_SETTING - number * (MAX_SETTING - MIN_SETTING) / 100
+    result = commit_exact(self.params, key=KEY, max_bytes=128, raw=f"{gain_setting:.8g}".encode(), expected=request.expected,
+                          authorized=authorized, temp_prefix=".highway-smoothing-")
     return result.committed and result.verified
 
   def snapshot(self, page: str, *, parked: bool, system_long: bool, lateral_context: bool, metric: bool,
@@ -824,26 +822,38 @@ class FeatureSettingsOwner:
     configurable = parked or configure_while_driving
     title = {FeaturePage.HUB: "Driving Controls", FeaturePage.LANE: "Lane Centering"}.get(page, page.replace("_", " ").title())
     rows: list[FeatureRow] = []
+    level = SettingLevel.SIMPLE
     if page == "data":
       title = "Data Uploads"
       rows = [self._bool_row("AlwaysAllowUploads", "Always Allow Uploads", self.authority("preferences"),
                              "Allow queued full logs and videos on metered networks. Uses mobile data.")]
+    elif page == "power":
+      title = "Power & Cooling"
+      if cooling_available():
+        rows.append(self._bool_row(AGGRESSIVE_COOLING_KEY, "Aggressive Cooling", self.authority("preferences"),
+                                   AGGRESSIVE_COOLING_DESCRIPTION))
     elif page == FeaturePage.HUB:
-      rows = [FeatureRow("", "Curve Speed Controller", "Adjust how speed is reduced for curves ahead", page=FeaturePage.CURVE, available=True),
-              FeatureRow("", "Speed Limit Controller", "Choose speed-limit sources, offsets, and confirmation behavior", page=FeaturePage.SLC, available=True),
-              FeatureRow("", "Lane Centering", "Adjust lane positioning, lane detection, and steering alerts", page=FeaturePage.LANE, available=True),
+      rows = [FeatureRow("", "Always On Lateral", "Keep steering assistance active independently of cruise control", page=FeaturePage.AOL, available=True),
               FeatureRow("", "Lane Changes", "Configure lane-change speed, automatic timing, and driver nudges", page=FeaturePage.LANE_CHANGE, available=True),
+              FeatureRow("", "Lane Centering", "Adjust lane positioning, lane detection, and steering alerts", page=FeaturePage.LANE, available=True),
+              FeatureRow("", "Steering & Torque", "Select the steering controller and tune its response", page=FeaturePage.TORQUE, available=True),
+              FeatureRow('', 'Developer Parameters', 'Advanced steering parameters and total actuator delay',
+                         page=FeaturePage.DEVELOPER_LATERAL, available=True),
+              FeatureRow("", "Curve Speed Controller", "Adjust how speed is reduced for curves ahead", page=FeaturePage.CURVE, available=True),
+              FeatureRow("", "Speed Limit Controller", "Choose speed-limit sources, offsets, and confirmation behavior", page=FeaturePage.SLC, available=True),
               FeatureRow("", "Long Planner", "Tune acceleration, braking, and following distances", page=FeaturePage.PROFILES, available=True),
-              FeatureRow("", "Conditional Driving Modes", "Choose when to switch between Chill and Experimental", page=FeaturePage.CONDITIONAL, available=True),
-              FeatureRow("", "Steering and Torque", "Select the steering controller and tune its response", page=FeaturePage.TORQUE, available=True),
-              FeatureRow("", "Always On Lateral", "Keep steering assistance active independently of cruise control", page=FeaturePage.AOL, available=True),
+              FeatureRow("", "Driving Modes", "Choose Automatic, Chill or End to End", page=FeaturePage.CONDITIONAL, available=True),
+              FeatureRow("", "Developer Parameters", "Advanced acceleration and braking parameters",
+                         page=FeaturePage.DEVELOPER_LONGITUDINAL, available=True),
               FeatureRow("", "Wheel Controls", "Assign steering-wheel buttons and cruise behavior", page=FeaturePage.WHEEL, available=True)]
       if (self._long_pitch_capability() is not None or self._bolt_disable_capability() is not None or
-          self._auto_hold_capability() is not None or self._toyota_sng_capability() is not None or self._jeep_hold_capability() is not None or
-          self._pedal_setup_capability() is not None or
+          self._auto_hold_capability() is not None or self._enhanced_bsm_capability() is not None or
+          self._toyota_sng_capability() is not None or self._jeep_hold_capability() is not None or
+          self._mqb_cluster_takeover_capability() is not None or self._pedal_setup_capability() is not None or
           self.subaru_smoothing.capability() is not None or
           self._subaru_avh_capability() is not None or self._subaru_startup_capability() is not None or self._subaru_sng_capability() is not None or
-          self._subaru_software_capability() is not None or self._gm_stop_capability("VoltSNG") is not None or
+          hyundai_software_cruise.capability(self) is not None or subaru_software_cruise.capability(self) is not None or
+          self._gm_stop_capability("VoltSNG") is not None or
           self._gm_stop_capability("GMAutoHold") is not None or self.tesla_screen.capability() is not None or self.tesla_coop.capability() is not None or
           self.gm_tune.capability() is not None or self.gm_truck.capability() is not None or
           self.gm_ev_preset.capability() is not None or self.volt_radar.capability() is not None or
@@ -853,12 +863,24 @@ class FeatureSettingsOwner:
       rows.append(FeatureRow("", "Driving Personalities", "Adjust Aggressive, Standard, Relaxed and Traffic profiles",
                              page=FeaturePage.PERSONALITIES, available=True))
     elif page == FeaturePage.PERSONALITIES:
+      level = SettingLevel.ADVANCED
       title = "Driving Personalities"
       rows = [FeatureRow("", name.title() + " Personality", "", page=name, available=True)
               for name in (*PROFILE_NAMES, "traffic")]
     elif page == FeaturePage.VEHICLE:
       title = "Vehicle Settings"
       rows = list(self._alpha_long_rows(parked))
+      from openpilot.starpilot.longitudinal.drive_mode import capable as drive_mode_capable
+      if drive_mode_capable(self.vehicle_params()):
+        match_enabled, _, _ = self._value("DriveModeProfiles")
+        rows.append(self._bool_row("DriveModeProfiles", "Match Drive Mode", configurable and system_long,
+                                   reason="Eco, Normal and Sport select Eco, Standard and Sport+ acceleration with Eco, " +
+                                          "Standard and Sport deceleration, replacing the selected profiles below. Traffic Mode is unchanged."))
+        if match_enabled == "1":
+          rows.append(self._bool_row("DriveModeAcceleration", "Match Acceleration", configurable and system_long,
+                                     reason="Eco, Normal and Sport select Eco, Standard and Sport+ acceleration."))
+          rows.append(self._bool_row("DriveModeDeceleration", "Match Deceleration", configurable and system_long,
+                                     reason="Eco, Normal and Sport select Eco, Standard and Sport deceleration."))
       rows.extend(FordRearFogFeature(self).rows(parked))
       capability = self._auto_hold_capability()
       allowed = configurable and capability is not None and self.authority("vehicle")
@@ -866,12 +888,25 @@ class FeatureSettingsOwner:
                            "Hold the brake for over one second at a complete stop with cruise main on and cruise disengaged. " +
                            "Holds until you press the gas; normal cruise stop-and-go is unchanged. Applies after the next startup.")
       rows.extend([replace(row, available=row.available and self._readable("ToyotaAutoHold"), capability=capability)] if capability is not None else [])
+      bsm_capability = self._enhanced_bsm_capability()
+      if bsm_capability is not None:
+        row = self._bool_row("ToyotaEnhancedBsm", "Enhanced Blind Spot Monitoring",
+                             configurable and parked and self.authority("vehicle") and self.authority("parked_preferences"),
+                             "Read compatible Prius blind-spot sensors while driving. Applies after the next startup.")
+        rows.append(replace(row, available=row.available and self._readable("ToyotaEnhancedBsm"), capability=bsm_capability))
       sng_capability = self._toyota_sng_capability()
       if sng_capability is not None:
         row = self._bool_row("SNGHack", "Stop-and-Go Hack",
                              configurable and parked and self.authority("parked_preferences"),
                              "Automatic resume for Toyota/Lexus vehicles without factory stop-and-go. Applies after the next startup.")
         rows.append(replace(row, available=row.available and self._readable("SNGHack"), capability=sng_capability))
+      mqb_cluster = self._mqb_cluster_takeover_capability()
+      if mqb_cluster is not None:
+        row = self._bool_row(MUTE_CLUSTER_TAKEOVER, "Mute Cluster Takeover Chime",
+                             configurable and parked and self.authority("vehicle") and self.authority("parked_preferences"),
+                             "Hides StarPilot’s takeover message and chime in the instrument cluster. " +
+                             "StarPilot’s device alerts stay active. Applies after the next startup.")
+        rows.append(replace(row, available=row.available and self._readable(MUTE_CLUSTER_TAKEOVER), capability=mqb_cluster))
       jeep_capability = self._jeep_hold_capability()
       if jeep_capability is not None:
         row = self._bool_row("JeepBrakeHold", "Jeep Brake Hold",
@@ -888,7 +923,7 @@ class FeatureSettingsOwner:
       rows.extend(self.gm_truck.rows(parked))
       rows.extend(self.gm_ev_preset.rows(parked))
       rows.extend(self.volt_radar.rows())
-      rows.extend(row for row in self.panda_wake.rows(parked) if row.key != "IgnoreIgnitionLine")
+      rows.extend(self.panda_wake.rows(parked))
       cp = self.vehicle_params()
       if cp is not None and str(getattr(cp, "brand", "")) == "mazda":
         mazda_allowed = configurable and parked and self.authority("parked_preferences")
@@ -937,9 +972,11 @@ class FeatureSettingsOwner:
                                capability=pedal_capability))
       bolt_capability = self._bolt_disable_capability()
       if bolt_capability is not None:
-        row = self._bool_row("DisableOpenpilotLongitudinal", "Disable StarPilot Speed Control",
+        toyota_factory_acc = bolt_capability[1] == "toyota"
+        row = self._bool_row("DisableOpenpilotLongitudinal", "Use Factory ACC" if toyota_factory_acc else "Disable StarPilot Speed Control",
                              parked and self.authority("parked_preferences"),
-                             "StarPilot does not control speed in this mode. Steering remains available after the next startup")
+                             "Turn this on to use your car's factory adaptive cruise instead of StarPilot's" if toyota_factory_acc else
+                             "StarPilot does not control speed in this mode. Steering remains available after the next startup", level=SettingLevel.ADVANCED)
         if self._vw_alpha_off():
           row = replace(row, value="On", available=False,
                         reason="Speed control is off in driving settings. Enable Alpha Longitudinal there to restore it")
@@ -962,11 +999,8 @@ class FeatureSettingsOwner:
         row = self._bool_row("SubaruSNG", "Stop-and-Go Assistance", parked and self.authority("parked_preferences"),
                              "Assists lead departure and standstill hold with factory ACC. Applies after the next startup.")
         rows.append(replace(row, available=row.available and self._readable("SubaruSNG"), capability=subaru_sng_capability))
-      software_capability = self._subaru_software_capability()
-      if software_capability is not None:
-        row = self._bool_row("SubaruRedneckCruise", "Software Cruise Control", parked and self.authority("parked_preferences"),
-                             "Adjust stock cruise speed using Resume and Set. Applies after the next startup; factory ACC keeps pedal control.")
-        rows.append(replace(row, available=row.available and self._readable("SubaruRedneckCruise"), capability=software_capability))
+      rows.extend(hyundai_software_cruise.rows(self, parked))
+      rows.extend(subaru_software_cruise.rows(self, parked))
       sng_capability = self._gm_stop_capability("VoltSNG")
       if sng_capability is not None:
         row = self._bool_row("VoltSNG", "Volt Stop-and-Go Assistance", parked and self.authority("parked_preferences"),
@@ -989,7 +1023,7 @@ class FeatureSettingsOwner:
       pitch_capability = self._long_pitch_capability()
       if pitch_capability is not None:
         row = self._bool_row("LongPitch", "Grade Compensation", configurable and self.authority("preferences"),
-                             "Compensates acceleration and braking for road grade. Refreshes during the drive.")
+                             "Compensates acceleration and braking for road grade. Refreshes during the drive.", level=SettingLevel.ADVANCED)
         rows.append(replace(row, available=row.available and self._readable("LongPitch"), capability=pitch_capability))
       cp = self.vehicle_params()
       policy = self.aol_settings_policy(cp)
@@ -1006,9 +1040,9 @@ class FeatureSettingsOwner:
                                        if valid and nostalgia in ("0", "1") else
                                        "Choose Off to repair the saved preference"),
                                capability=capability, repair_value="Off" if nostalgia not in ("0", "1") else ""))
-    elif page in (FeaturePage.CONDITIONAL, FeaturePage.CONDITIONAL_CEM, FeaturePage.CONDITIONAL_CCM):
-      title = "Conditional Driving Modes" if page == FeaturePage.CONDITIONAL else \
-              "Experimental Conditions" if page == FeaturePage.CONDITIONAL_CEM else "Chill Conditions"
+    elif page in (FeaturePage.CONDITIONAL, FeaturePage.CONDITIONAL_CEM):
+      title = "Driving Modes" if page == FeaturePage.CONDITIONAL else \
+              "Automatic Conditions"
       rows.extend(self.conditional.rows(page, parked))
     elif page == FeaturePage.CURVE:
       title = "Curve Speed Controller"
@@ -1033,6 +1067,8 @@ class FeatureSettingsOwner:
                                  "Invalid saved learning" if not learning.valid else
                                  "Pauses curve speed adjustments while following a lead vehicle" if allowed else
                                  "Unavailable with the current vehicle or feature settings"))
+      rows.append(self._bool_row(GENTLE_KEY, "Gentle Curve Slowdown", allowed,
+                                 reason="Gently slows for curves in End to End when Curve Speed Controller has no speed target"))
       rows.append(self._bool_row("ShowCSCStatus", "Show Curve status", allowed,
                                  reason="Display preference only; it does not enable control"))
       rows.append(FeatureRow("", "Saved learning", "Valid" if learning.valid else "Unavailable",
@@ -1055,12 +1091,13 @@ class FeatureSettingsOwner:
       rows.extend(FordBluePilotFeature(self).rows(parked, options=True))
       rows.extend(FordClusterFeature(self).rows(parked))
     elif page == FeaturePage.TUNING:
+      level = SettingLevel.ADVANCED
       title = "Manual steering tune"
       capability = self._capability("torque")
       rows.extend(self.torque.manual_rows(capability, parked and self.authority("torque") and
                                          self.authority("parked_preferences") and capability is not None))
     elif page == FeaturePage.TORQUE:
-      title = "Steering and Torque"
+      title = "Steering & Torque"
       rows.extend(FordBluePilotFeature(self).rows(parked))
       controller_row = self.controller.row()
       if controller_row is not None:
@@ -1070,16 +1107,39 @@ class FeatureSettingsOwner:
       cp = self.vehicle_params()
       if cp is not None and turn_assist_supported(cp):
         rows.append(self._turn_assist_row(configurable))
+      if self._highway_smoothing_capability() is not None:
+        rows.append(self._highway_smoothing_row(configurable))
       setup_row = self.controller.setup_row()
       if setup_row is not None:
         rows.append(setup_row)
-      capability = self._capability("torque")
-      allowed = configurable and self.authority("torque") and capability is not None
-      _, numeric_rows = self.torque.rows(capability, allowed, repair_allowed=parked and allowed)
       learning_row = self.controller.learning_row()
       if learning_row is not None:
         rows.append(learning_row)
-      rows.extend(numeric_rows)
+    elif page == FeaturePage.DEVELOPER_LONGITUDINAL:
+      level = SettingLevel.ADVANCED
+      from openpilot.starpilot.ui.longitudinal_developer import rows as longitudinal_developer_rows
+      title = "Developer Parameters"
+      rows.extend(longitudinal_developer_rows(self))
+    elif page == FeaturePage.DEVELOPER_LATERAL:
+      level = SettingLevel.ADVANCED
+      title = 'Developer Parameters'
+      controller_row = self.controller.row()
+      if controller_row is not None:
+        rows.append(controller_row)
+      capability = self._capability("torque") or self._capability("gain")
+      allowed = configurable and self.authority("torque") and capability is not None
+      _, numeric_rows = self.torque.rows(capability, allowed, repair_allowed=parked and allowed)
+      from openpilot.starpilot.ui.delay_feature import DelayFeature
+      delay_row = DelayFeature(self).row()
+      if delay_row is not None:
+        numeric_rows = tuple(row for row in numeric_rows if not row.key.startswith(('torque:full_delay:', 'torque:automatic_delay:')))
+        end = max((i for i, row in enumerate(numeric_rows) if row.key.startswith(('torque:factor:', 'torque:friction:'))), default=-1) + 1
+        numeric_rows = numeric_rows[:end] + (delay_row,) + numeric_rows[end:]
+      from openpilot.starpilot.ui.learned_steering import learned_references
+      references = learned_references(self)
+      fields = {'steering_delay', 'torque:factor:value', 'torque:friction:value', 'torque:ratio:value'}
+      rows.extend(replace(row, learned_value=references.get(row.key, 'Learned · —')) if row.key in fields else row
+                  for row in numeric_rows)
     elif page == FeaturePage.AOL:
       title = "Always On Lateral"
       rows.extend(self._lateral_pause_rows(configurable))
@@ -1118,16 +1178,19 @@ class FeatureSettingsOwner:
     elif page == FeaturePage.WHEEL:
       title = "Wheel Controls"
       if self.show_cruise_intervals or toyota_cruise_capability(self.vehicle_params()) is not None:
-        rows.extend(self._cruise_rows(configurable))
-      rows.extend(self.wheel.rows())
+        rows.extend(cruise_rows(self, configurable))
+      rows = self.wheel.page(rows)
     elif page == FeaturePage.SLC:
-      system_long = (system_long if self.vehicle_params() is None else self.longitudinal_available()) and self.authority("slc")
+      cp = self.vehicle_params()
+      button_cruise = hyundai_software_cruise.slc_configurable(cp, self.params)
+      slc_available = system_long if cp is None else self.longitudinal_available() or button_cruise
+      system_long = slc_available and self.authority("slc")
       allowed = configurable and system_long
       offsets_ready, offset_rows = self.slc_offsets.rows(allowed, repair_allowed=parked and allowed)
       control, _, _ = self._value("SpeedLimitController")
       if self.vehicle_params() is None:
         control_reason = "Select or connect a vehicle to configure speed control"
-      elif not self.longitudinal_available():
+      elif not slc_available:
         control_reason = "StarPilot speed control is unavailable; check the vehicle and longitudinal settings"
       elif not self.authority("slc"):
         control_reason = "Vehicle settings context is unavailable; refresh this page"
@@ -1140,10 +1203,10 @@ class FeatureSettingsOwner:
       control_row = self._bool_row("SpeedLimitController", "Speed Limit Controller",
                                    allowed and (offsets_ready or control == "1"), reason=control_reason)
       rows.append(replace(control_row, reason=control_reason) if control_row.choices else control_row)
-      cp = self.vehicle_params()
-      if cp is not None and not cp.pcmCruise:
+      if cp is not None and (not cp.pcmCruise or button_cruise):
         rows.append(self._bool_row("SLCOnEngage", "Match Speed Limit on Engage", allowed and control == "1",
-                                   reason="Start SET at the SLC limit plus offset. RES restores your previous SET"))
+                                   reason="Start SET at the speed limit plus offset on a new Redneck Cruise SET"
+                                   if button_cruise else "Start SET at the SLC limit plus offset. RES restores your previous SET"))
       rows.append(self._bool_row("ShowSpeedLimits", "Show speed limit signs", self.authority("preferences"),
                                  reason="Display signs independently of Speed Limit Controller; does not change cruise speed"))
       rows.extend(policy_rows(self._value, self._readable, allowed=allowed))
@@ -1154,9 +1217,9 @@ class FeatureSettingsOwner:
       vision_dev, maps_available = source_capability
       source_allowed = configurable and self.authority("preferences")
       for key, label, help_text in (
-          (SLC_PRIORITY, "Primary source", "Use this source first; try the secondary source when it is unavailable"),
-          (SLC_SECONDARY, "Secondary source", "Use this source when the primary source is unavailable"),
-          (SLC_TERTIARY, "Third source", "Use this source when neither earlier source has a usable reading")):
+          (SLC_PRIORITY, "Primary source", "SLC uses the newest limit. This source wins ties."),
+          (SLC_SECONDARY, "Secondary source", "Optional source. Select Off to disable."),
+          (SLC_TERTIARY, "Third source", "Optional source. Select Off to disable.")):
         choices = self._source_choices(source_capability, key=key)
         source, raw, valid = self._value(key)
         source = "Maps" if source == "Map Data" else source
@@ -1181,11 +1244,11 @@ class FeatureSettingsOwner:
                    replace(self._bool_row("LaneCenteringPauseOnSignal", "Pause on signal", allowed and lane_enabled == "1"),
                            default_reset_available=allowed and parked and self._value("LaneCenteringPauseOnSignal")[2] and
                            self._value("LaneCenteringPauseOnSignal")[0] in ("0", "1")),
-                   self._number_row("LaneCenterOffset", "Lane offset", allowed),
-                   replace(self._number_row("LaneCenteringE2EAuthority", "Model path preference", allowed, scale=100, unit="%"),
+                   self._number_row("LaneCenterOffset", "Lane offset", allowed, level=SettingLevel.ADVANCED),
+                   replace(self._number_row("LaneCenteringE2EAuthority", "Model path preference", allowed, scale=100, unit="%", level=SettingLevel.ADVANCED),
                            reason="Higher values let a confident model path reduce lane-centering correction when it differs from the lane center")))
       strength_row = self._number_row("LaneCenteringStrength", "Lane Centering Strength",
-                                      allowed and strength_supported, scale=100 / STRENGTH_BASELINE, unit="%")
+                                      allowed and strength_supported, scale=100 / STRENGTH_BASELINE, unit="%", level=SettingLevel.ADVANCED)
       rows.append(replace(strength_row,
                           value=str(round(float(strength_row.value))) if strength_row.step > 0 else strength_row.value,
                           default_value=str(round(float(strength_row.default_value))) if strength_row.default_value is not None else None,
@@ -1199,7 +1262,8 @@ class FeatureSettingsOwner:
     elif page == FeaturePage.PROFILES:
       title = "Long Planner"
       rows.append(self._bool_row(PLANNER_SELECTION_KEY, "Use StarPilot Longitudinal Planner", self.authority("preferences"),
-                                 reason="Off uses the upstream planner. Supported longitudinal control stays active. Changes apply on the next drive."))
+                                 reason="Off uses the upstream planner. Supported longitudinal control stays active. Changes apply on the next drive.",
+                                 level=SettingLevel.ADVANCED))
       allowed = configurable and system_long
       force_enabled, _, _ = self._value("ForceStops")
       rows.append(self._bool_row(
@@ -1215,9 +1279,16 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(LEAD_TAKEOFF_KEY, "Faster Takeoffs", self.authority("preferences"),
                                 reason="Improves launches from a stop and responds sooner when a lead starts moving. " +
                                        "Selected acceleration profiles, stop detection and vehicle limits still apply."))
-      rows.append(self._bool_row(NUDGE_KEY, "Experimental Speed Nudge", self.authority("preferences"),
-                                reason="Gently recovers toward set speed when Experimental mode hesitates on a clear road. " +
-                                       "Leads, stops, curve limits and driver overrides retain priority."))
+      rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences")))
+      downhill_allowed = allowed and self.authority("long") and self._value(PLANNER_SELECTION_KEY)[0] == "1"
+      downhill = self._bool_row(DOWNHILL_KEY, "Coast Downhills", downhill_allowed,
+                                "Lets gravity carry the car above set speed without targeting a higher speed. Changes apply while driving.")
+      rows.append(downhill)
+      if downhill.value == "On":
+        rows.append(self._number_row(SURPLUS_KEY, "Maximum Speed Above Set Speed", downhill_allowed, level=SettingLevel.ADVANCED))
+      rows.append(self._bool_row(LOW_SPEED_CRUISE_ON_SET, "Low-Speed Cruise Start", self.authority("preferences"),
+                                reason="Lets StarPilot SET at your current speed down to the vehicle’s minimum engagement speed. " +
+                                       "Factory cruise still uses the car’s minimum speed."))
       if self._galaxy():
         rows.append(self._bool_row("DisengageOnAccelerator", "Disengage on Accelerator Pedal", self.authority("preferences")))
       document, raw, valid = self._document()
@@ -1233,7 +1304,7 @@ class FeatureSettingsOwner:
                                tuple(preset_label(choice) for choice in choices) if valid else (),
                                available=allowed and valid,
                                reason=(CATEGORY_HELP[category] if category == 'braking' else
-                                       'Personalities set to Selected Profile follow this choice; explicit overrides stay unchanged.'),
+                                       'Personalities set to Use global preset follow this choice; explicit overrides stay unchanged.'),
                                default_value=preset_label('dom_default' if category == 'acceleration' else DEFAULT_DECELERATION_PROFILE)))
       unit_value, unit_raw, unit_valid = self._value("IsMetric")
       unit_valid = unit_valid and unit_value in ("0", "1") and self._readable("IsMetric")
@@ -1243,11 +1314,12 @@ class FeatureSettingsOwner:
                              step=0.1 if unit_value == "1" else 0.5, minimum=0., maximum=round(MAX_EXTRA_STOPPED_GAP_M * scale, 3),
                              unit="m" if unit_value == "1" else "ft", available=allowed and valid and unit_valid,
                              dependencies=(("IsMetric", unit_raw),), display_unit="m" if unit_value == "1" else "ft",
-                             default_value="0", reason="Adds space behind slow or stopped leads with the StarPilot planner; zero keeps the normal gap."))
+                             default_value="0", reason="Adds space behind slow or stopped leads with the StarPilot planner; zero keeps the normal gap.",
+                             level=SettingLevel.ADVANCED))
       health = read_profile_health(self.params)
       master = health.values["CustomPersonalities"]
       master_row = self._bool_row("CustomPersonalities", "Custom Following and Jerk",
-                                  allowed and (health.dependencies_valid or master.value is True))
+                                  allowed and (health.dependencies_valid or master.value is True), level=SettingLevel.ADVANCED)
       reason = ("Invalid saved profile settings; restore defaults below" if not health.dependencies_valid else
                 "Enables saved following and jerk settings, plus preserved legacy curves. New acceleration/deceleration selections apply independently.")
       rows.append(replace(master_row, related_source=raw, dependencies=self.long_profiles.dependencies(health),
@@ -1257,22 +1329,31 @@ class FeatureSettingsOwner:
         rows.append(FeatureRow("long_repair:CustomPersonalities", "Restore saved profiles switch to Off",
                                "Invalid saved switch", master.raw,
                                available=parked and allowed and master.readable and self.long_profiles.capability() is not None,
-                               capability=self.long_profiles.capability(), dependencies=self.long_profiles.dependencies(health)))
+                               capability=self.long_profiles.capability(), dependencies=self.long_profiles.dependencies(health), level=SettingLevel.ADVANCED))
       if not valid:
         rows.append(FeatureRow("reset_profiles", "Invalid profile document", "", raw,
                                available=parked and allowed and health.values[PERSONALITY_PROFILES_PARAM].readable,
                                reason="Resets saved curves and presets" if health.values[PERSONALITY_PROFILES_PARAM].readable else
-                                      "Saved document unreadable or too large"))
+                                      "Saved document unreadable or too large", level=SettingLevel.ADVANCED))
     elif page == FeaturePage.TRAFFIC:
+      level = SettingLevel.ADVANCED
       title = "Traffic Profile"
+      rows.append(self._number_row(BOOST_KEYS["traffic"], "End to End Boost Strength",
+                                   configurable and system_long and self._value(PLANNER_SELECTION_KEY)[0] == "1",
+                                   level=SettingLevel.ADVANCED))
       rows.extend(self.traffic_profiles.rows(configurable, system_long, repair_allowed=parked))
       for category in PRESETS:
         rows.append(FeatureRow("", category.title(), ""))
         rows.extend(self.snapshot(f"traffic/{category}", parked=parked, system_long=system_long, lateral_context=lateral_context, metric=False,
                                   configure_while_driving=configure_while_driving).rows)
     elif page in PROFILE_NAMES:
+      level = SettingLevel.ADVANCED
       allowed = configurable and system_long
       name = page.title()
+
+      rows.append(self._number_row(BOOST_KEYS[page], "End to End Boost Strength",
+                                   allowed and self._value(PLANNER_SELECTION_KEY)[0] == "1",
+                                   level=SettingLevel.ADVANCED))
       health = read_profile_health(self.params)
       for suffix, label in (
         ("Follow", "Low-speed follow"), ("FollowHigh", "High-speed follow"),
@@ -1292,6 +1373,7 @@ class FeatureSettingsOwner:
     elif "/" in page:
       name, category = page.split("/", 1)
       if name in DOCUMENT_PROFILE_NAMES and category in PRESETS:
+        level = SettingLevel.ADVANCED
         title = f"{name.title()} {category.title()}"
         document, raw, valid = self._document()
         seed_from_named_acceleration = (name in PROFILE_NAMES and category == "acceleration" and valid and
@@ -1325,7 +1407,7 @@ class FeatureSettingsOwner:
             default_curve = [TRAFFIC_CRUISE_BRAKE_MAGNITUDE] * len(ACCELERATION_SPEEDS_MPH)
           else:
             low = float(self.params.get_default_value("TrafficFollow"))
-            high = float(self.params.get_default_value("RelaxedFollow"))
+            high = float(self.params.get_default_value("AggressiveFollow"))
             default_curve = [low + (high - low) * min(speed * MPH_TO_MPS / 25.0, 1.0)
                              for speed in FOLLOWING_SPEEDS_MPH]
           for index, speed in enumerate(range(0, 91, 10)):
@@ -1351,23 +1433,20 @@ class FeatureSettingsOwner:
         if page == FeaturePage.TUNING else
         "Configure features supported by this vehicle. Restart requirements are shown with each setting."
         if page == FeaturePage.VEHICLE else
-        "Configure automatic Chill and Experimental switching."
+        "Configure automatic Chill and End to End switching."
         if page in (
             FeaturePage.CONDITIONAL,
             FeaturePage.CONDITIONAL_CEM,
-            FeaturePage.CONDITIONAL_CCM,
         ) else
         "Changes apply during this drive. Pace and trigger changes wait until the current signal and maneuver end."
         if page == FeaturePage.LANE_CHANGE else
         "Adjust these preferences for your vehicle."
     )
-    return FeatureSettingsState(page, title, subtitle, tuple(self._with_default(row) for row in rows), parked)
+    return FeatureSettingsState(page, title, subtitle, tuple(self._with_default(row) for row in rows), parked, level=level)
 
   def apply(self, request: FeatureSettingsRequest, *, reset_default: bool = False) -> bool:
     if reset_default and not self.authority("parked_preferences"):
       return False
-    # A request may arrive through a callback during assembly. Its compare and
-    # authorization checks must still observe current sources independently.
     token = self._snapshot_reads.set(None)
     vehicle_token = self._snapshot_vehicle.set(None)
     try:
@@ -1402,7 +1481,7 @@ class FeatureSettingsOwner:
     if key == OUTPUT_MAX_KEY:
       return False
     if key == "ReverseCruise":
-      return self._apply_reverse_cruise(request)
+      return apply_reverse_cruise(self, request)
     if key in LATERAL_PAUSE_KEYS:
       return self._apply_lateral_pause(request)
     if key == "FordRearFogIndicator":
@@ -1413,6 +1492,8 @@ class FeatureSettingsOwner:
       return FordBluePilotFeature(self).apply(request)
     if key == "TurnAssist":
       return self._apply_turn_assist(request)
+    if key == "HighwaySmoothingLevel":
+      return self._apply_highway_smoothing(request)
     if key == 'LateralControllerSelection':
       return self.controller.apply(request)
     if key == SETUP_ACTION:
@@ -1452,19 +1533,24 @@ class FeatureSettingsOwner:
     if key == "SubaruSNG":
       from openpilot.starpilot.car.subaru.sng_settings import apply
       return apply(self, request)
+    if key == "RedneckCruise":
+      return hyundai_software_cruise.apply(self, request)
     if key == "SubaruRedneckCruise":
-      from openpilot.starpilot.car.subaru.software_cruise_settings import apply
-      return apply(self, request)
+      return subaru_software_cruise.apply(self, request)
     if key in ("VoltSNG", "GMAutoHold", "VoltOnePedalMode"):
       return self._apply_gm_stop(request)
     if key == "LongPitch":
       return self._apply_long_pitch(request)
+    if key == MUTE_CLUSTER_TAKEOVER:
+      return self._apply_mqb_cluster_takeover(request)
     if key == "JeepBrakeHold":
       return self._apply_jeep_hold(request)
     if key == "AlphaLongitudinalEnabled":
       return self._apply_alpha_long(request)
     if key == "SNGHack":
       return self._apply_toyota_sng(request)
+    if key == "ToyotaEnhancedBsm":
+      return self._apply_enhanced_bsm(request)
     if key == "ToyotaAutoHold":
       return self._apply_auto_hold(request)
     if key == PLANNER_SELECTION_KEY:
@@ -1475,7 +1561,7 @@ class FeatureSettingsOwner:
     if key in GLOBAL_BOOL_PREFERENCES:
       return self._apply_global_bool_preference(request)
     if key in CRUISE_KEYS:
-      return self._apply_cruise(request)
+      return apply_cruise(self, request)
     if key.startswith("conditional:"):
       return self.conditional.apply(request)
     if key in CURVE_ACTION_KEYS:
@@ -1499,6 +1585,12 @@ class FeatureSettingsOwner:
       return self.traffic_profiles.apply(request)
     if key in TORQUE_CONFIRM_ACTIONS or key.startswith("torque:"):
       return self.torque.apply(request)
+    if key.startswith('longdev:'):
+      from openpilot.starpilot.ui.longitudinal_developer import apply as apply_longitudinal_developer
+      return apply_longitudinal_developer(self, request)
+    if key in ('steering_delay', 'steering_delay_reset'):
+      from openpilot.starpilot.ui.delay_feature import DelayFeature
+      return DelayFeature(self).apply(request)
     if key in SLC_CONFIRM_ACTIONS or key in SLC_OFFSET_KEYS:
       return self.slc_offsets.apply(request)
     if is_long_confirm_action(key):
@@ -1524,8 +1616,8 @@ class FeatureSettingsOwner:
       source_key, group = key, "parked_preferences"
     elif key in BOOL_DEFAULTS or key in FLOAT_SPECS or key in (*SOURCE_PRIORITY_KEYS, *ADVANCE_KEYS, 'SLCConfirmation', PEDAL_OVERRIDE_KEY):
       source_key = key
-      long_key = (key in ("CustomPersonalities", "ForceStops", "ForceStopDistanceOffset") or "Personality" in key or
-                  key.endswith(("Follow", "FollowHigh")) or "Jerk" in key)
+      long_key = (key in ("CustomPersonalities", "ForceStops", "ForceStopDistanceOffset", DOWNHILL_KEY, SURPLUS_KEY, *DRIVE_MODE_KEYS) or
+                  "Personality" in key or key.endswith(("Follow", "FollowHigh")) or "Jerk" in key)
       if key in ("ShowSpeedLimits", "AlwaysAllowUploads", *SOURCE_PRIORITY_KEYS) or (key == "ForceStops" and request.value == "Off"):
         group = "preferences"
       elif key in LANE_LIVE_KEYS and not self.authority("lane"):
@@ -1572,6 +1664,11 @@ class FeatureSettingsOwner:
           not (reset_default and request.value == ("On" if self._default(key) == "1" else "Off"))):
         return False
       if key == "ForceStopDistanceOffset" and self._value("ForceStops")[0] != "1" and not (reset_default and float(request.value) == float(self._default(key))):
+        return False
+      if key in BOOST_KEYS.values() and self._value(PLANNER_SELECTION_KEY)[0] != "1":
+        return False
+      if key in (DOWNHILL_KEY, SURPLUS_KEY) and (self._value(PLANNER_SELECTION_KEY)[0] != "1" or
+          key == SURPLUS_KEY and self._value(DOWNHILL_KEY)[0] != "1"):
         return False
       if key == "reset_profiles":
         if not request.confirmation or self._document()[2]:
@@ -1680,7 +1777,8 @@ class FeatureSettingsOwner:
           return False
         if key in ("SLCOnEngage", WHEEL_OVERRIDE_KEY):
           cp = self.vehicle_params()
-          if cp is None or cp.pcmCruise or not self.longitudinal_available() or (
+          button_match = key == "SLCOnEngage" and hyundai_software_cruise.slc_configurable(cp, self.params)
+          if (not (button_match or cp is not None and not cp.pcmCruise and self.longitudinal_available()) or
               request.value == "On" and self._raw("SpeedLimitController") != b"1"):
             return False
         encoded = "1" if request.value == "On" else "0"
@@ -1760,6 +1858,8 @@ class FeatureSettingsOwner:
                                           })):
             return False
       if key == "CustomPersonalities":
+        if not isinstance(encoded, str):
+          return False
         dependencies = dict(request.dependencies)
         if doc is not None:
           dependencies[PERSONALITY_PROFILES_PARAM] = updated_document
@@ -1831,101 +1931,4 @@ class FeatureSettingsOwner:
     return result.committed and result.verified
 
   def _edit_document(self, key: str, value: str, *, seed_capability: tuple | None = None) -> str | None:
-    parts = key.split(":")
-    if key == "profile:stopped_gap":
-      document, _, valid = self._document()
-      if not valid:
-        return None
-      if document is None:
-        document = profile_document(default_personality_profiles(False, is_truck_fingerprint(self.vehicle_fingerprint())), enabled=False)
-      gap = float(value) * (1.0 if self._value("IsMetric")[0] == "1" else 0.3048)
-      if not math.isfinite(gap) or not 0. <= gap <= MAX_EXTRA_STOPPED_GAP_M:
-        return None
-      document["extraStoppedGapM"] = round(gap, 6)
-      return json.dumps(document, separators=(",", ":"), sort_keys=True, allow_nan=False)
-    if key in ('profile:global_acceleration', 'profile:global_braking'):
-      category = 'acceleration' if key.endswith('acceleration') else 'braking'
-      selected = preset_value(value) if type(value) is str else None
-      choices = ('dom_default', 'standard', 'eco', 'sport', 'sport_plus') if category == 'acceleration' else ('dom_default', 'standard', 'eco', 'sport')
-      if selected not in choices:
-        return None
-      document, _, valid = self._document()
-      if not valid:
-        return None
-      fingerprint = self.vehicle_fingerprint()
-      if not fingerprint:
-        return None
-      truck = is_truck_fingerprint(fingerprint)
-      profiles = document['profiles'] if document is not None else default_personality_profiles(False, truck)
-      acceleration = document['selectedAccelerationProfile'] if document is not None else 'dom_default'
-      braking = document['selectedDecelerationProfile'] if document is not None else DEFAULT_DECELERATION_PROFILE
-      return serialize_personality_profiles(profiles, False, truck, enabled=document['enabled'] if document is not None else False,
-                                            selected_acceleration_profile=selected if category == 'acceleration' else acceleration,
-                                            selected_deceleration_profile=selected if category == 'braking' else braking,
-                                            extra_stopped_gap_m=document.get("extraStoppedGapM", 0.) if document is not None else 0.)
-    if len(parts) not in (3, 4) or parts[1] not in DOCUMENT_PROFILE_NAMES or parts[2] not in PRESETS:
-      return None
-    fingerprint = self.vehicle_fingerprint()
-    if not fingerprint:
-      return None
-    document, _, valid = self._document()
-    if not valid:
-      return None
-    name, category = parts[1], parts[2]
-    cp = self.vehicle_params() if name == "traffic" else None
-    ev = (bool(cp is not None and getattr(cp, "transmissionType", None) == car.CarParams.TransmissionType.direct)
-          if name == "traffic" else
-          seed_capability is not None and seed_capability[1] == car.CarParams.TransmissionType.direct)
-    truck = is_truck_fingerprint(fingerprint) and not ev if name == "traffic" or seed_capability is not None else is_truck_fingerprint(fingerprint)
-    profiles = document["profiles"] if document is not None else default_personality_profiles(ev, truck)
-    config = profiles[name][category]
-    seed_config = config
-    if config['preset'] == 'selected_profile':
-      selected = (document['selectedAccelerationProfile' if category == 'acceleration' else 'selectedDecelerationProfile']
-                  if document is not None else ('dom_default' if category == 'acceleration' else DEFAULT_DECELERATION_PROFILE))
-      seed_config = {'preset': selected, 'curve': config['curve']}
-    if len(parts) == 3:
-      value = preset_value(value)
-      if value not in PRESETS[category]:
-        return None
-      reference = None
-      if seed_config["preset"] == "dom_default":
-        if name == "traffic":
-          if category == "acceleration":
-            reference = [round(interpolate_accel_profile(speed * MPH_TO_MPS, A_CRUISE_MAX_VALS_TRAFFIC_ALL), 4)
-                         for speed in ACCELERATION_SPEEDS_MPH]
-          elif category == "braking":
-            reference = [round(TRAFFIC_CRUISE_BRAKE_MAGNITUDE, 4)] * len(ACCELERATION_SPEEDS_MPH)
-          else:
-            source = dict(self.traffic_profiles._sources()[0])
-            low, low_valid = self.traffic_profiles._value("TrafficFollow", source["TrafficFollow"])
-            high, high_valid = self.traffic_profiles._value("RelaxedFollow", source["RelaxedFollow"])
-            if not low_valid or not high_valid or low is None or high is None:
-              return None
-            reference = [round(low + (high - low) * min(speed * MPH_TO_MPS / 25.0, 1.0), 4)
-                         for speed in FOLLOWING_SPEEDS_MPH]
-        else:
-          low, high = CURVE_BOUNDS[category]
-          reference = [round(max(low, min(high, point)), 4)
-                       for point in personality_reference_curves(ev, truck)[name][category]]
-      if config['preset'] == 'selected_profile' and category == 'braking' and seed_config['preset'] != 'dom_default' and not config['curve']:
-        magnitude = {'standard': 1.2, 'eco': 0.6, 'sport': 2.4}[seed_config['preset']]
-        curve = [min(magnitude, CURVE_BOUNDS['braking'][1])] * len(ACCELERATION_SPEEDS_MPH) if value == 'custom' else []
-      else:
-        curve = initial_custom_curve(category, seed_config, ev, truck, legacy_curve=reference) if value == "custom" else []
-      updated = update_personality_profile(profiles, name, category, value, curve, ev, truck)
-    else:
-      if config["preset"] != "custom":
-        return None
-      index = int(parts[3])
-      if not 0 <= index < 10:
-        return None
-      curve = list(config["curve"])
-      curve[index] = float(value)
-      updated = update_personality_profile(profiles, name, category, "custom", curve, ev, truck)
-    enabled, _, _ = self._value("CustomPersonalities")
-    return serialize_personality_profiles(updated, ev, truck, enabled=enabled == "1",
-                                          selected_acceleration_profile=document["selectedAccelerationProfile"] if document is not None else "dom_default",
-                                          selected_deceleration_profile=(document["selectedDecelerationProfile"] if document is not None
-                                                                         else DEFAULT_DECELERATION_PROFILE),
-                                          extra_stopped_gap_m=document.get("extraStoppedGapM", 0.) if document is not None else 0.)
+    return edit_document(self, key, value, seed_capability=seed_capability)

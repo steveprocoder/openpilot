@@ -14,7 +14,14 @@ _CCM_HOLD_REASONS = {4: "ccm_lead", 6: "ccm_speed"}
 
 _REASONS = {reason.value: (reason.name[4:] if reason.name.startswith(('CEM_', 'CCM_')) else reason.name).replace('_', ' ')
             for reason in Reason}
+CURVE_SLOWING_DELTA_MPS = 1.0
 _HIDDEN_REASONS = frozenset((Reason.SCENE_UNAVAILABLE.value, Reason.UNAVAILABLE.value))
+
+
+def stop_observed(state: OnroadState) -> bool:
+  """Fresh planner perception only; never evidence that braking is active."""
+  perception = state.conditional_perception
+  return bool(state.alert.size != AlertSize.FULL and perception is not None and perception.perceived_stop)
 
 
 def reason(state: OnroadState) -> str | None:
@@ -32,6 +39,18 @@ def reason(state: OnroadState) -> str | None:
   return value.reason
 
 
+def curve_slowing(state: OnroadState) -> bool:
+  """CEM Curves holding the car under the driver's cruise speed."""
+  if reason(state) != 'cem_curve':
+    return False
+  preview = state.visual_preview
+  if preview is not None and preview.cem_reason == 'CURVE':
+    return state.alert.size != AlertSize.FULL
+  return bool(state.alert.size == AlertSize.NONE and not state.longitudinal_overridden and state.longitudinal_active and
+              state.speed_mps is not None and state.cruise_kph is not None and
+              state.speed_mps < state.cruise_kph / 3.6 - CURVE_SLOWING_DELTA_MPS)
+
+
 def stop_active(state: OnroadState) -> bool:
   """One accepted stop state for the light icon and the conditional orange border."""
   if state.alert.size == AlertSize.FULL or state.longitudinal_overridden:
@@ -44,6 +63,9 @@ def stop_active(state: OnroadState) -> bool:
 
 
 def status(state: OnroadState) -> tuple[str, str, rl.Color] | None:
+  if (state.e2e_slowdown is not None and state.longitudinal_active and not state.longitudinal_overridden
+      and state.alert.size != AlertSize.FULL):
+    return 'E2E', state.e2e_slowdown, rl.Color(255, 155, 63, 255)
   preview = state.visual_preview
   if preview is not None and preview.cem_reason in ('CURVE', 'LEAD', 'STOP LIGHT', 'SPEED'):
     if state.alert.size == AlertSize.FULL:

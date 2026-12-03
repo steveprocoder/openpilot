@@ -1,4 +1,5 @@
-#pragma once
+#ifndef SAFETY_MODES_TOYOTA_H
+#define SAFETY_MODES_TOYOTA_H
 
 #include "opendbc/safety/declarations.h"
 #include "opendbc/safety/modes/toyota_aol.h"
@@ -67,6 +68,9 @@ static bool toyota_alt_brake = false;
 static bool toyota_stock_longitudinal = false;
 static bool toyota_lta = false;
 static bool toyota_radar_diagnostics_allowed = false;
+static bool toyota_enhanced_bsm = false;
+static uint32_t toyota_bsm_tx_ts[2] = {0U, 0U};
+static bool toyota_bsm_session[2] = {false, false};
 static int toyota_dbc_eps_torque_factor = 100;   // conversion factor for STEER_TORQUE_EPS in %: see dbc file
 
 static bool toyota_hold_main_on = false;
@@ -605,6 +609,25 @@ static bool toyota_tx_hook(const CANPacket_t *msg) {
             !vehicle_moving && !gas_pressed && !safety_rx_checks_invalid && !relay_malfunction &&
             (safety_get_ts_elapsed(now, toyota_hold_speed_ts) <= 100000U) &&
             (safety_get_ts_elapsed(now, toyota_hold_gas_ts) <= 100000U);
+    } else if (toyota_enhanced_bsm && ((msg->data[0] == 0x41U) || (msg->data[0] == 0x42U))) {
+      const unsigned int side = msg->data[0] - 0x41U;
+      const uint64_t request = payload & ~0xFFULL;
+      const bool stop_polling = request == 0x0000000001100200ULL;
+      const bool start = request == 0x0000000060100200ULL;
+      const bool poll = request == 0x0000000069210200ULL;
+      const uint32_t now = microsecond_timer_get();
+      const bool wheel_speed_current = toyota_hold_speed_seen &&
+                                      (safety_get_ts_elapsed(now, toyota_hold_speed_ts) <= 100000U);
+      const bool ready = toyota_rx_ready(now) && wheel_speed_current && !safety_rx_checks_invalid && !relay_malfunction;
+      const bool session = toyota_bsm_session[side];
+      const bool paced = safety_get_ts_elapsed(now, toyota_bsm_tx_ts[side]) >= 40000U;
+      const bool enable = start && !session && (vehicle_speed.values[0] > (7 * VEHICLE_SPEED_FACTOR));
+      const bool poll_allowed = poll && session && paced && (vehicle_speed.values[0] > (6 * VEHICLE_SPEED_FACTOR));
+      tx &= (stop_polling && session) || (ready && (enable || poll_allowed));
+      if (tx) {
+        toyota_bsm_session[side] = !stop_polling;
+        toyota_bsm_tx_ts[side] = now;
+      }
     } else {
       // Preserve the original radar-only tester-present allowance and configuration scope.
       tx &= toyota_radar_diagnostics_allowed && (payload == 0x00000000003E020FULL);
@@ -619,6 +642,11 @@ static bool toyota_tx_hook(const CANPacket_t *msg) {
 }
 
 static safety_config toyota_init(uint16_t param) {
+  toyota_enhanced_bsm = (param == 73U) && ((alternative_experience & ALT_EXP_TOYOTA_ENHANCED_BSM) != 0);
+  for (unsigned int i = 0U; i < 2U; i++) {
+    toyota_bsm_tx_ts[i] = 0U;
+    toyota_bsm_session[i] = false;
+  }
   const uint16_t parent_param = toyota_pedal_parent_param(param);
   toyota_factory_stock = toyota_factory_stock_param(parent_param);
   toyota_factory_eps5 = toyota_factory_stock && (parent_param != 0x6242U) && (parent_param != 0x6249U);
@@ -869,3 +897,5 @@ const safety_hooks toyota_hooks = {
   .compute_checksum = toyota_compute_checksum,
   .get_quality_flag_valid = toyota_get_quality_flag_valid,
 };
+
+#endif  // SAFETY_MODES_TOYOTA_H

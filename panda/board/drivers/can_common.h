@@ -1,4 +1,5 @@
-#pragma once
+#ifndef BOARD_DRIVERS_CAN_COMMON_H
+#define BOARD_DRIVERS_CAN_COMMON_H
 
 #include "board/drivers/drivers.h"
 #include "opendbc/safety/ignition.h"
@@ -203,13 +204,13 @@ void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
       process_can(CAN_NUM_FROM_BUS_NUM(bus_number));
     }
   } else {
-    safety_tx_blocked += 1U;
-    to_push->returned = 0U;
-    to_push->rejected = 1U;
+      safety_tx_blocked += 1U;
+      to_push->returned = 0U;
+      to_push->rejected = 1U;
 
-    // data changed
-    can_set_checksum(to_push);
-    rx_buffer_overflow += can_push(&can_rx_q, to_push) ? 0U : 1U;
+      // data changed
+      can_set_checksum(to_push);
+      rx_buffer_overflow += can_push(&can_rx_q, to_push) ? 0U : 1U;
   }
 }
 
@@ -222,3 +223,5 @@ bool is_speed_valid(uint32_t speed, const uint32_t *all_speeds, uint8_t len) {
   }
   return ret;
 }
+
+#endif  // BOARD_DRIVERS_CAN_COMMON_H

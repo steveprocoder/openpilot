@@ -25,6 +25,7 @@ from openpilot.starpilot.lateral.tests.test_lane_runtime import feed, publish_co
 
 GENERIC_STEERING = (
   HONDA.HONDA_CIVIC,
+  MAZDA.MAZDA_CX5,
   MAZDA.MAZDA_CX5_2022,
   SUBARU.SUBARU_IMPREZA,
   FORD.FORD_ESCAPE_MK4,
@@ -84,6 +85,7 @@ def test_actual_controller_paths_apply_generic_lane_curvature_then_withdraw_for_
       feed(controls, now, tick)
       command, _ = controls.state_control()
     assert command.latActive
+    assert controls.last_lane_centering_result is not None
     assert controls.last_lane_centering_result.correction > 0.
     assert controls.lane_centering_applied > 0.
     for tick in range(60, 65):
@@ -127,6 +129,7 @@ def test_actual_controller_paths_track_one_current_line_and_withdraw_for_fault(i
         feed(controls, 2_000_000_000 + tick * 10_000_000, tick)
         command, _ = controls.state_control()
       assert command.latActive
+      assert controls.last_lane_centering_result is not None
       assert controls.last_lane_centering_result.correction > 0.
       assert controls.lane_centering_applied > 0.
       feed(controls, 2_900_000_000, 90, fault=True)
@@ -165,7 +168,7 @@ def test_generic_native_configuration_and_replay_opt_in_are_distinct():
     assert runtime_supported(None)
 
 
-@pytest.mark.parametrize('identity', (MAZDA.MAZDA_CX5, VOLKSWAGEN.VOLKSWAGEN_ID4_MK1))
+@pytest.mark.parametrize('identity', (MAZDA.MAZDA_CX9, VOLKSWAGEN.VOLKSWAGEN_ID4_MK1))
 def test_actual_dashcam_configurations_never_create_lane_host(identity):
   with OpenpilotPrefix(), mock.patch.dict(os.environ, {'SIMULATION': '1', 'REPLAY': '1',
        'LANE_CENTERING_REPLAY_RUNTIME': '0', 'AOL_REPLAY_RUNTIME': '0'}), \

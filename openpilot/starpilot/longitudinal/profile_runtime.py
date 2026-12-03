@@ -9,9 +9,11 @@ from openpilot.common.constants import CV
 from opendbc.car.structs import car
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX as DEFAULT_ACCEL_MAX
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import MAX_ACCEL as ACCEL_MAX
+from openpilot.starpilot.longitudinal import drive_mode as drive_mode_profiles
 from openpilot.starpilot.longitudinal.accel_profile import A_CRUISE_MAX_VALS_TRAFFIC_ALL, interpolate_accel_profile
 from openpilot.starpilot.longitudinal.profile_document import (
-  DEFAULT_DECELERATION_PROFILE, active_personality_id, interpolate_category_curve, is_truck_fingerprint,
+  DEFAULT_DECELERATION_PROFILE, active_personality_id, default_personality_profiles, interpolate_category_curve,
+  is_truck_fingerprint, profile_document,
 )
 from openpilot.starpilot.longitudinal.profile_preferences import (
   FOLLOW_MIN_SECONDS, FOLLOW_MAX_SECONDS, NAMES, SCALARS, TRAFFIC_JERK_SUFFIXES,
@@ -41,6 +43,7 @@ class TrafficSettings:
   profile_enabled: bool
   follow: tuple[float, float]
   jerk: tuple[tuple[float, float], ...]
+  aggressive_follow_high: float | None = None
 
 
 @dataclass(frozen=True)
@@ -176,17 +179,27 @@ def read_settings(params) -> ProfileSettings | None:
 def read_traffic_settings(params) -> TrafficSettings:
   health = read_traffic_health(params)
   if not health.valid:
-    return TrafficSettings(False, health.reason, None, False, (0.75, 1.6), ())
-  follow = (health.number('TrafficFollow'), health.number('RelaxedFollow'))
+    return TrafficSettings(False, health.reason, None, False, (0.75, 1.25), ())
+  follow = (health.number('TrafficFollow'), health.number('AggressiveFollow'))
   jerk = tuple((health.number('Traffic' + suffix) / 100.0,
-                health.number('Relaxed' + suffix) / 100.0) for suffix in TRAFFIC_JERK_SUFFIXES)
+                health.number('Aggressive' + suffix) / 100.0) for suffix in TRAFFIC_JERK_SUFFIXES)
   return TrafficSettings(True, 'valid', health.document if health.master_on else None,
-                         health.profile_enabled if health.master_on else False, follow, jerk)
+                         health.profile_enabled if health.master_on else False, follow, jerk,
+                         health.number('AggressiveFollowHigh') if health.master_on else None)
 
 
 def _traffic_value(points: tuple[float, float], speed: float) -> float:
   ratio = min(max((speed - TRAFFIC_BP[0]) / (TRAFFIC_BP[1] - TRAFFIC_BP[0]), 0.0), 1.0)
   return float(points[0] + (points[1] - points[0]) * ratio)
+
+
+def traffic_follow_seconds(settings: TrafficSettings, speed: float) -> float:
+  low, aggressive = settings.follow
+  if settings.aggressive_follow_high is not None:
+    start, end = LEGACY_FOLLOW_BP
+    ratio = min(max((speed - start) / (end - start), 0.0), 1.0)
+    aggressive += (settings.aggressive_follow_high - aggressive) * ratio
+  return _traffic_value((low, aggressive), speed)
 
 
 def resolve(settings: ProfileSettings | TrafficSettings | None, personality, v_ego: float, CP,
@@ -197,7 +210,7 @@ def resolve(settings: ProfileSettings | TrafficSettings | None, personality, v_e
   if traffic_mode:
     if not isinstance(settings, TrafficSettings) or not settings.valid or len(settings.jerk) != 5:
       return None
-    follow = _traffic_value(settings.follow, v_ego)
+    follow = traffic_follow_seconds(settings, v_ego)
     acceleration_max = interpolate_accel_profile(v_ego, A_CRUISE_MAX_VALS_TRAFFIC_ALL)
     cruise_brake_magnitude = TRAFFIC_CRUISE_BRAKE_MAGNITUDE
     traffic_braking_custom = False
@@ -369,6 +382,7 @@ class ProfileHost:
     self.disabled = False
     self.selected_document: dict | None = None
     self.selected_powertrain: GlobalPowertrainPreset | None = None
+    self.selected_drive_mode = (False, False)
     self.selected_attempt_ns = -self.REFRESH_NS
     self.selected_success_ns = -1
     self.settings: ProfileSettings | TrafficSettings | None = None
@@ -381,10 +395,11 @@ class ProfileHost:
     self.global_last_success_ns = -1
 
   def sample_selected(self, now_ns: int, personality, v_ego: float, CP, *, traffic_mode: bool | None = False,
-                      legacy: ProfileTuning | None = None) -> SelectedProfileTuning | None:
+                      legacy: ProfileTuning | None = None, drive_mode: str | None = None) -> SelectedProfileTuning | None:
     if now_ns < 0 or now_ns < self.selected_attempt_ns:
       self.selected_document = None
       self.selected_powertrain = None
+      self.selected_drive_mode = (False, False)
       self.selected_attempt_ns = now_ns - self.REFRESH_NS
       self.selected_success_ns = -1
     if now_ns - self.selected_attempt_ns >= self.REFRESH_NS:
@@ -393,14 +408,22 @@ class ProfileHost:
         saved = read_document_value(self.params)
         self.selected_document = saved.value if saved.valid and isinstance(saved.value, dict) else None
         self.selected_powertrain = read_global_powertrain_preset(self.params, CP)
+        self.selected_drive_mode = drive_mode_profiles.read_enabled(self.params)
         self.selected_success_ns = now_ns if saved.valid else -1
       except (OSError, RuntimeError, ValueError, TypeError, KeyError):
         self.selected_document = None
         self.selected_powertrain = None
+        self.selected_drive_mode = (False, False)
         self.selected_success_ns = -1
     if self.selected_success_ns < 0 or now_ns - self.selected_success_ns > self.MAX_AGE_NS:
       return None
-    return resolve_selected_profiles(self.selected_document, personality, v_ego, CP,
+    document = self.selected_document
+    if any(self.selected_drive_mode) and traffic_mode is False and drive_mode in drive_mode_profiles.PROFILES:
+      if document is None:
+        document = profile_document(default_personality_profiles(False), enabled=False)
+      document = drive_mode_profiles.apply(document, drive_mode, acceleration=self.selected_drive_mode[0],
+                                           deceleration=self.selected_drive_mode[1])
+    return resolve_selected_profiles(document, personality, v_ego, CP,
                                      traffic_mode=traffic_mode, legacy=legacy, global_powertrain=self.selected_powertrain)
 
   def sample_global_braking(self, now_ns: int) -> str | None:

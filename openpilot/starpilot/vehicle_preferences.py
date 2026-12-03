@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from openpilot.starpilot.car.subaru.smoothing import Snapshot, read_snapshot, prepare as prepare_smoothing
 
 from opendbc.car.gm.startup_preferences import prepare_disable_longitudinal
-from opendbc.car.toyota.interface import apply_toyota_auto_hold
+from opendbc.car.toyota.interface import apply_toyota_auto_hold, prepare_camera_stock_acc
 from opendbc.car.toyota.values import ToyotaFlags
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.car.tesla.radar_settings import RadarSettings
@@ -17,9 +17,23 @@ def bolt_disable_supported(cp) -> bool:
                                                is_bolt_pedal_profile(cp, stock_only=True) or is_bolt_pedal_stock_denied(cp))
 
 
+def toyota_disable_long_supported(cp) -> bool:
+  if cp is None or cp.brand != "toyota" or cp.alphaLongitudinalAvailable:
+    return False
+  from opendbc.car.toyota import advert_filter, angle_control, dsu_bypass, pedal, prius_longitudinal, rav4h_filter
+  from opendbc.car.toyota.interface import camera_stock_acc_supported
+
+  return camera_stock_acc_supported(cp) or any(module.configured(cp) for module in (
+    prius_longitudinal, rav4h_filter, pedal, advert_filter, angle_control, dsu_bypass,
+  ))
+
+
 @dataclass(frozen=True)
 class VehicleStartupPreferences:
+  controller_selection: bytes | None = field(default=None, kw_only=True)
+  controller_enabled: bool = field(default=True, kw_only=True)
   toyota_auto_hold: bool = False
+  toyota_enhanced_bsm: bool = field(default=False, kw_only=True)
   toyota_sng: bool = field(default=False, kw_only=True)
   jeep_brake_hold: bool = field(default=False, kw_only=True)
   turn_assist: bool = False
@@ -33,11 +47,13 @@ class VehicleStartupPreferences:
   subaru_avh_startup: bool = field(default=False, kw_only=True)
   subaru_stop_start_off: bool = field(default=False, kw_only=True)
   subaru_sng: bool = field(default=False, kw_only=True)
+  hyundai_software_cruise: bool = field(default=False, kw_only=True)
   subaru_software_cruise: bool = field(default=False, kw_only=True)
   volt_sng: bool = False
   gm_auto_hold: bool = False
   volt_one_pedal: bool = False
   tesla_cooperative: bool = field(default=False, kw_only=True)
+  tesla_speed_sync: bool = field(default=False, kw_only=True)
   tesla_aol: bool = field(default=False, kw_only=True)
   tesla_screen: bool = False
   tesla_screen_brake: bool = False
@@ -57,6 +73,11 @@ class VehicleStartupPreferences:
     from openpilot.starpilot.car.tesla.radar_settings import read_radar_settings
     from openpilot.starpilot.car.tesla.pedal_preferences import read_pedal_settings
     from openpilot.starpilot.car.ford.bluepilot import startup_params as ford_bluepilot
+    from openpilot.starpilot.lateral.controller_selection import DOCUMENT_KEY, MAX_DOCUMENT_BYTES
+    controller_selection, readable_selection = read_saved(params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
+    controller_enabled = enabled and readable_selection
+    if not controller_enabled:
+      controller_selection = None
     smoothing = read_snapshot(params, enabled=enabled)
     radar = read_radar_settings(params)
     pedal = read_pedal_settings(params)
@@ -86,7 +107,7 @@ class VehicleStartupPreferences:
       volt_one_pedal = bool(enabled and not disable_bolt and read_saved(params, "VoltOnePedalMode", 8) == (b"1", True) and
                             readable and safe in (None, b"0"))
     except (OSError, TypeError, ValueError):
-      return cls(vw_stock_long=vw_stock_long,
+      return cls(controller_selection=controller_selection, controller_enabled=controller_enabled, vw_stock_long=vw_stock_long,
                  subaru_smoothing=smoothing, disable_bolt_long=disable_bolt, honda_bosch_a_radar=honda_radar, tesla_preap_stock=preap_stock,
                  tesla_preap_radar=radar, tesla_preap_pedal=pedal,
                  gm_camera_pedal=False, toyota_filter=False)
@@ -106,17 +127,25 @@ class VehicleStartupPreferences:
     cooperative = bool(enabled and readable and safe in (None, b"0") and
                        read_saved(params, "TeslaCoopSteering", 8) == (b"1", True))
     screen_brake = read_saved(params, 'TeslaAOLDisengageOnBrake', 8) == (b'1', True)
-    return cls(vw_stock_long=vw_stock_long,
+    # Comma can set speed on Tesla dashboard: admit its scroll frame, so the switch works without a restart
+    # (experimental, so not on release branches).
+    speed_sync = bool(enabled and readable and safe in (None, b"0") and
+                      read_saved(params, "IsReleaseBranch", 8) in ((None, True), (b"0", True)))
+    return cls(controller_selection=controller_selection, controller_enabled=controller_enabled, vw_stock_long=vw_stock_long,
                subaru_smoothing=smoothing, subaru_avh_startup=bool(enabled and readable and safe in (None, b"0") and
                     read_saved(params, "IsReleaseBranch", 8) in ((None, True), (b"0", True)) and
                     read_saved(params, "SubaruAvhStartup", 8) == (b"1", True)),
                subaru_stop_start_off=bool(enabled and readable and safe in (None, b"0") and
                                          read_saved(params, "SubaruStopStartOff", 8) == (b"1", True)),
                subaru_sng=bool(enabled and readable and safe in (None, b"0") and read_saved(params, "SubaruSNG", 8) == (b"1", True)),
+               hyundai_software_cruise=bool(enabled and readable and safe in (None, b"0") and
+                   read_saved(params, "RedneckCruise", 8) == (b"1", True)),
                subaru_software_cruise=bool(enabled and readable and safe in (None, b"0") and
                    read_saved(params, "SubaruRedneckCruise", 8) == (b"1", True)),
                ford_bluepilot=tuple(ford_bluepilot(params, enabled=enabled).items()), tesla_aol=tesla_aol, tesla_screen=screen,
-               tesla_screen_brake=screen_brake, tesla_cooperative=cooperative, toyota_auto_hold=toyota,
+               tesla_screen_brake=screen_brake, tesla_cooperative=cooperative, tesla_speed_sync=speed_sync, toyota_auto_hold=toyota,
+               toyota_enhanced_bsm=bool(enabled and readable and safe in (None, b"0") and
+                                        read_saved(params, "ToyotaEnhancedBsm", 8) == (b"1", True)),
                toyota_sng=bool(enabled and readable and safe in (None, b"0") and
                                read_saved(params, "SNGHack", 8) == (b"1", True)), jeep_brake_hold=jeep_hold,
                gm_longitudinal_tune=selected_tune(params, enabled=enabled),
@@ -182,6 +211,8 @@ class VehicleStartupPreferences:
   def prepare(self, cp, *, fingerprints=None):
     from opendbc.car.volkswagen.meb_modes import prepare_stock as prepare_meb_stock
     prepare_meb_stock(cp, self.disable_bolt_long or self.vw_stock_long)
+    from opendbc.car.hyundai.software_cruise import prepare as prepare_hyundai_software_cruise
+    prepare_hyundai_software_cruise(cp, self.hyundai_software_cruise)
     from opendbc.car.subaru.software_cruise import prepare
     cp = prepare(cp, self.subaru_software_cruise)
     from opendbc.car.subaru.sng import prepare as prepare_sng
@@ -197,6 +228,8 @@ class VehicleStartupPreferences:
     apply_modern_aol(cp, self.tesla_aol, self.tesla_screen, self.tesla_screen_brake)
     from openpilot.starpilot.car.tesla.coop_preferences import prepare
     prepare(cp, self.tesla_cooperative)
+    from opendbc.car.tesla.speed_sync import prepare as prepare_speed_sync
+    prepare_speed_sync(cp, self.tesla_speed_sync)
     self._prepare_honda_radar(cp)
     from opendbc.car.chrysler.brake_hold import apply_brake_hold
     apply_brake_hold(cp, self.jeep_brake_hold)
@@ -217,6 +250,7 @@ class VehicleStartupPreferences:
       prepare_bypass_stock(cp)
     self._prepare_bolt(cp, fingerprints)
     prepare_disable_longitudinal(cp, self.disable_bolt_long)
+    prepare_camera_stock_acc(cp, self.disable_bolt_long)
     self._prepare_camera_pedal(cp)
     apply_gm_auto_hold(cp, self.gm_auto_hold)
     apply_volt_one_pedal(cp, self.volt_one_pedal and not self.disable_bolt_long, self.gm_auto_hold)
@@ -226,9 +260,12 @@ class VehicleStartupPreferences:
       apply_toyota_auto_hold(cp, self.toyota_auto_hold)
       from opendbc.car.toyota.ars510_preferences import configure_radar
       configure_radar(cp)
+      from opendbc.car.toyota import enhanced_bsm
+      enhanced_bsm.prepare(cp, self.toyota_enhanced_bsm)
     from opendbc.bluepilot_lateral.hosts.starpilot.safety_param import init_ford_safety_param_starpilot
     init_ford_safety_param_starpilot(cp, dict(self.ford_bluepilot))
-    return cp
+    from openpilot.starpilot.lateral.controller_selection import prepare_controller
+    return prepare_controller(cp, self.controller_selection) if self.controller_enabled else cp
 
   def finalize(self, cp) -> None:
     from opendbc.car.volkswagen.meb_modes import prepare_stock as prepare_meb_stock
@@ -242,6 +279,8 @@ class VehicleStartupPreferences:
     apply_modern_aol(cp, self.tesla_aol, self.tesla_screen, self.tesla_screen_brake)
     from openpilot.starpilot.car.tesla.coop_preferences import prepare
     prepare(cp, self.tesla_cooperative)
+    from opendbc.car.tesla.speed_sync import prepare as prepare_speed_sync
+    prepare_speed_sync(cp, self.tesla_speed_sync)
     self._prepare_honda_radar(cp)
     from opendbc.car.chrysler.brake_hold import apply_brake_hold
     apply_brake_hold(cp, self.jeep_brake_hold)
@@ -262,6 +301,7 @@ class VehicleStartupPreferences:
       prepare_bypass_stock(cp)
     self._prepare_bolt(cp)
     prepare_disable_longitudinal(cp, self.disable_bolt_long)
+    prepare_camera_stock_acc(cp, self.disable_bolt_long)
     self._prepare_camera_pedal(cp)
     apply_gm_auto_hold(cp, self.gm_auto_hold and admitted_hold)
     apply_volt_one_pedal(cp, self.volt_one_pedal and admitted_one_pedal and not self.disable_bolt_long, self.gm_auto_hold and admitted_hold)
@@ -272,6 +312,8 @@ class VehicleStartupPreferences:
       apply_toyota_auto_hold(cp, self.toyota_auto_hold and admitted)
       from opendbc.car.toyota.ars510_preferences import configure_radar
       configure_radar(cp)
+      from opendbc.car.toyota import enhanced_bsm
+      enhanced_bsm.prepare(cp, self.toyota_enhanced_bsm)
 
     prepare_smoothing(cp, self.subaru_smoothing)
 

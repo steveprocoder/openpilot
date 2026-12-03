@@ -46,7 +46,7 @@ def test_actual_caller_zero_brake_pause_matches_current_and_queued_samples(speed
   if history_only:
     current.standstill = True  # The latest sample must not erase an earlier valid veto.
   sd.car_state_samples = ((state, True), (current, True))
-  intent = NS(allowedLatch=True, pauseLateral=False, pauseLongitudinal=True, optionalSetRelease=False)
+  intent = NS(allowedLatch=True, lateralArmed=True, pauseLateral=False, pauseLongitudinal=True, optionalSetRelease=False)
   native = NS(requestedLateral=True, lateralAllowed=grant, requestedLongitudinal=False, longitudinalAllowed=False)
   result = sd._decide_aol_axes(current, intent, native, now_ns=NOW)
   assert result.desired_lateral == (threshold == 0.0)
@@ -73,11 +73,12 @@ def eps_sample(cp, stamp, *, withdrawn, brake=False, gas=False):
   sm, native = sample(cp, stamp, stamp, 2, active=not withdrawn, allowed=False,
                       event_stamp=stamp if withdrawn else NOW)
   event = sm.messages['onroadEvents'].as_builder()
-  event.onroadEvents = [{'name': 'steerOverride', 'overrideLateral': True}]
+  events = [{'name': 'steerOverride', 'overrideLateral': True}]
   if brake:
-    event.onroadEvents = [*(e.to_dict() for e in event.onroadEvents), {'name': 'pedalPressed', 'userDisable': True}]
+    events.append({'name': 'pedalPressed', 'userDisable': True})
   if gas:
-    event.onroadEvents = [*(e.to_dict() for e in event.onroadEvents), {'name': 'gasPressedOverride', 'overrideLongitudinal': True}]
+    events.append({'name': 'gasPressedOverride', 'overrideLongitudinal': True})
+  event.onroadEvents = events
   sm.messages['onroadEvents'] = event.as_reader()
   return sm, native
 

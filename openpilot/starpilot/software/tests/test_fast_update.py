@@ -98,12 +98,35 @@ class TestFastUpdate(unittest.TestCase):
       self.git(self.remote, 'branch', branch)
     return self.target
 
-  def test_legacy_dom_and_starpilot_return_without_manifest_or_build_receipt(self):
-    for branch in ('Dom', 'StarPilot'):
+  def test_official_mirror_fallback_fetches_and_validates_real_git_objects(self):
+    from openpilot.starpilot.software.update_sources import GITHUB, GITLAB
+
+    self.git(self.repo, 'remote', 'set-url', 'origin', GITHUB)
+    probes = []
+
+    def run(command, cwd, **kwargs):
+      if 'ls-remote' in command:
+        host = command[command.index('--heads') + 1]
+        probes.append(host)
+        if host == GITHUB:
+          raise subprocess.CalledProcessError(128, command)
+        return f"{self.target}\trefs/heads/Dom\n"
+      local_route = f'url.{self.remote.as_uri()}.insteadOf={GITHUB}'
+      command = [local_route if arg == f'url.{GITLAB}.insteadOf={GITHUB}' else arg for arg in command]
+      return owner.run(command, cwd, **kwargs)
+
+    self.assertEqual(self.update(run=run), 'reboot-requested')
+    self.assertEqual(probes, [GITHUB, GITLAB])
+    self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), self.target)
+    self.assertEqual(self.git(self.repo, 'remote', 'get-url', 'origin'), GITHUB)
+
+  def test_legacy_channels_return_without_manifest_or_build_receipt(self):
+    for branch in ('Dom', 'StarPilot', 'stable', 'testing'):
       with self.subTest(branch=branch):
         if branch == 'Dom':
           self.legacy_release()
-          self.git(self.remote, 'branch', 'StarPilot')
+          for alias in ('StarPilot', 'stable', 'testing'):
+            self.git(self.remote, 'branch', alias)
         else:
           self.git(self.repo, 'checkout', '-B', 'SecretGoodStarPilot', self.previous)
         model = self.repo / 'downloaded-model'

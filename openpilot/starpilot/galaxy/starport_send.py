@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import re
 import threading
 import time
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -36,6 +38,16 @@ class SendBusy(Exception):
   pass
 
 
+def install_repo() -> str:
+  from openpilot.starpilot.system.starport.bugsink_transport import device_metadata
+  return device_metadata().get("repo", "")
+
+
+def official_install() -> bool:
+  from openpilot.starpilot.system.starport.bugsink_transport import is_official_repo
+  return is_official_repo(install_repo())
+
+
 def webhook_url(override_path: Path = WEBHOOK_OVERRIDE_PATH) -> str:
   try:
     override = override_path.read_text().strip()
@@ -53,6 +65,8 @@ def clean_message(value) -> str:
   if not isinstance(value, str):
     raise SendRejected("The message must be text.")
   message = CONTROL.sub(" ", value).strip()
+  if not message:
+    raise SendRejected("Add a short note about what happened.")
   if len(message) > MESSAGE_LIMIT:
     raise SendRejected(f"Keep the message to {MESSAGE_LIMIT} characters.")
   return message
@@ -130,6 +144,27 @@ def device_summary(log_dir: Path | None = None) -> dict:
   return summary
 
 
+def device_lines(summary: dict) -> list[str]:
+  return [f"Car: {summary.get('car_fingerprint') or 'unknown'}",
+          f"Head unit: {summary.get('head_unit') or 'unknown'}",
+          f"Setup: {summary.get('setup') or 'unknown'}",
+          f"Handshake: {summary.get('handshake') or 'unknown'}",
+          f"Repo {summary.get('repo', '?')} · Branch {summary.get('branch', '?')} @ {str(summary.get('commit', '?'))[:10]}"]
+
+
+def with_summary(bundle: Callable[..., tuple[str, bytes]], summary: Callable[[], dict]) -> Callable[..., tuple[str, bytes]]:
+  """The bundle with SUMMARY.txt at the root, so relay reports keep the car, head unit, setup and branch."""
+  def build(**kwargs) -> tuple[str, bytes]:
+    name, data = bundle(**kwargs)
+    info = summary()
+    text = "\n".join([f"Device {device_tag(info)}", *device_lines(info)]) + "\n"
+    output = io.BytesIO(data)
+    with zipfile.ZipFile(output, "a", zipfile.ZIP_DEFLATED) as archive:
+      archive.writestr("SUMMARY.txt", text)
+    return name, output.getvalue()
+  return build
+
+
 def device_tag(summary: dict) -> str:
   """8 characters of a hash of the dongle ID: tells devices apart without showing the ID."""
   dongle_id = summary.get("device_id") or ""
@@ -168,11 +203,7 @@ def send(data: bytes, name: str, note: str, summary: dict, url: str | None = Non
     post = requests.post
   dongle_id = summary.get("device_id") or "device"
   lines = [f"**StarPort logs from {device_tag(summary)}**",
-           f"Car: {summary.get('car_fingerprint') or 'unknown'}",
-           f"Head unit: {summary.get('head_unit') or 'unknown'}",
-           f"Setup: {summary.get('setup') or 'unknown'}",
-           f"Handshake: {summary.get('handshake') or 'unknown'}",
-           f"Branch {summary.get('branch', '?')} @ {str(summary.get('commit', '?'))[:10]}",
+           *device_lines(summary),
            f"Note: {note.strip() or '(none)'}",
            f"Follow-up: Discord `{discord}`" if discord else "Follow-up: not requested"]
   payload = {"content": "\n".join(lines)[:1900], "username": "StarPilot diagnostics", "allowed_mentions": {"parse": []}}
@@ -241,15 +272,19 @@ class StarPortLogSender:
   """One send at a time, off the request thread; the page polls status()."""
 
   def __init__(self, bundle: Callable[..., tuple[str, bytes]], *, sender: Callable[..., str | None] = send,
-               summary: Callable[[], dict] = device_summary, url: Callable[[], str] = webhook_url):
-    self._bundle, self._sender, self._summary, self._url = bundle, sender, summary, url
+               summary: Callable[[], dict] = device_summary, url: Callable[[], str] = webhook_url,
+               official: Callable[[], bool] = official_install):
+    self._bundle, self._sender, self._summary, self._url, self._official = bundle, sender, summary, url, official
     self._lock = threading.Lock()
     self._thread: threading.Thread | None = None
     self._state = {"state": "idle", "message": ""}
+    self._fork: bool | None = None
 
   def status(self) -> dict:
     with self._lock:
-      return {**self._state, "available": bool(self._url()), "messageLimit": MESSAGE_LIMIT}
+      if self._fork is None:
+        self._fork = not self._official()
+      return {**self._state, "available": bool(self._url()), "fork": self._fork, "messageLimit": MESSAGE_LIMIT}
 
   def start(self, message, discord="") -> dict:
     note, handle = clean_message(message), clean_discord(discord)

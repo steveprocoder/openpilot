@@ -51,8 +51,12 @@ function install_linux_deps() {
     # the native package managers are slow, so skip if we can
     echo "[ ] system packages already installed t=$SECONDS"
   elif command -v apt-get > /dev/null 2>&1; then
-    "${SUDO[@]}" apt-get update
-    "${SUDO[@]}" apt-get install -y --no-install-recommends ca-certificates build-essential curl libcurl4-openssl-dev locales git xclip wl-clipboard
+    local apt_options=()
+    if [[ "${CI:-}" == "1" || "${CI:-}" == "true" ]]; then
+      apt_options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+    fi
+    "${SUDO[@]}" apt-get "${apt_options[@]}" update
+    "${SUDO[@]}" apt-get "${apt_options[@]}" install -y --no-install-recommends ca-certificates build-essential curl libcurl4-openssl-dev locales git xclip wl-clipboard
   elif command -v dnf > /dev/null 2>&1; then
     "${SUDO[@]}" dnf install -y ca-certificates gcc gcc-c++ make curl libcurl-devel glibc-langpack-en git
   elif command -v yum > /dev/null 2>&1; then
@@ -123,8 +127,8 @@ function install_python_deps() {
   uv self update || true
 
   echo "installing python packages..."
-  uv sync --frozen --all-extras
-  source .venv/bin/activate
+  UV_PROJECT_ENVIRONMENT="$ROOT/.venv" uv sync --frozen --all-extras
+  source "$ROOT/.venv/bin/activate"
   python3 scripts/lint/check_workflows.py --install
 }
 

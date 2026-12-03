@@ -97,8 +97,8 @@ class TestEv6ConfiguredDesire(unittest.TestCase):
   def owner(self, *, main=0, lkas=0, enabled=True, cancel=(0, 0, 0)):
     return Ev6CardIntent(AolSettings(enabled, 0., lkas, main, (0, 0, 0), cancel))
 
-  def sample(self, owner, samples, *, available=True, active=False, events=(), valid=True, fault=False, acc_fault=False, cruise_enabled=False):
-    state = structs.CarState(canValid=valid, canTimeout=False, gearShifter='drive', buttonEvents=list(events))
+  def sample(self, owner, samples, *, available=True, active=False, events=(), valid=True, fault=False, acc_fault=False, cruise_enabled=False, brake=False):
+    state = structs.CarState(canValid=valid, canTimeout=False, gearShifter='drive', buttonEvents=list(events), brakePressed=brake)
     state.cruiseState.available = available
     state.cruiseState.enabled = cruise_enabled
     state.accFaulted = acc_fault
@@ -116,6 +116,10 @@ class TestEv6ConfiguredDesire(unittest.TestCase):
       for action in (0, AOL_TOGGLE, PAUSE_LATERAL, PAUSE_LONGITUDINAL):
         owner = self.owner(**{button: action})
         self.sample(owner, [(0, 0, Buttons.NONE)])
+        if button == 'lkas' and action in (PAUSE_LATERAL, PAUSE_LONGITUDINAL):
+          # A pause action is independent of physical MAIN authorization.
+          assert not owner.physical.authorized
+          self.sample(owner, [(1, 0, Buttons.NONE), (0, 0, Buttons.NONE)])
         pressed = (1, 0, Buttons.NONE) if button == 'main' else (0, 1, Buttons.NONE)
         self.sample(owner, [pressed, (0, 0, Buttons.NONE)])
         self.assertTrue(owner.physical.authorized)

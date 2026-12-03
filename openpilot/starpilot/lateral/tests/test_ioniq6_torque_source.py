@@ -100,7 +100,7 @@ class Ioniq6TorqueSourceTests(unittest.TestCase):
         with self.subTest(long=cp.openpilotLongitudinalControl):
           params.put('CarParams', cp.as_reader().as_builder().to_bytes(), block=True)
           selected = Controls()
-          self.assertIsNotNone(selected.torque_host)
+          assert selected.torque_host is not None
           learner = LearnedFrame(1_000_000_000, factor=3.15, offset=0.03, friction=0.10)
           tune = selected.torque_host.sample(learner, now_ns=1_000_000_000, lat_active=True)
           self.assertEqual(selected.torque_host.selected.source, TorqueSource.USER)
@@ -193,7 +193,7 @@ class Ioniq6TorqueSourceTests(unittest.TestCase):
       cp = cp_for(HYUNDAI.HYUNDAI_IONIQ_6)
       owner = FeatureSettingsOwner(params, lambda _: True, vehicle_fingerprint=lambda: str(cp.carFingerprint),
                                    vehicle_params=lambda: cp)
-      page = owner.snapshot('torque', parked=True, system_long=False, lateral_context=True, metric=False)
+      page = owner.snapshot('torque/developer', parked=True, system_long=False, lateral_context=True, metric=False)
       friction = next(row for row in page.rows if row.key == 'torque:friction:value')
       self.assertTrue(friction.available)
       request = row_change(friction)

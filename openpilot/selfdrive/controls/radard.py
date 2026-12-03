@@ -208,7 +208,8 @@ class RadarD:
     if honda_bosch_a_radar:
       from openpilot.starpilot.car.honda.radar import BoschALeadPolicy
       self.honda_bosch_a = BoschALeadPolicy()
-    self.kalman_params = KalmanParams(1.0 / 15.0 if self.honda_bosch_a is not None else DT_MDL)
+    from opendbc.car.honda.bosch_a_radar import BOSCH_A_FREQ_HZ
+    self.kalman_params = KalmanParams(1.0 / BOSCH_A_FREQ_HZ if self.honda_bosch_a is not None else DT_MDL)
     self.lead_prob_filters = [FirstOrderFilter(0.0, 0.2, DT_MDL) for _ in range(2)]
 
     self.v_ego = 0.0
@@ -259,8 +260,11 @@ class RadarD:
     car_stamp = int(sm.logMonoTime['carState'])
     camera_eof = int(sm['modelV2'].timestampEof)
     self.adjacent_sources = (radar_stamp, model_stamp, car_stamp, camera_eof)
+    state = self.radar_state
+    if state is None:
+      return
     primary_ids = frozenset(
-      int(getattr(lead, 'radarTrackId', -1)) for lead in (self.radar_state.leadOne, self.radar_state.leadTwo)
+      int(getattr(lead, 'radarTrackId', -1)) for lead in (state.leadOne, state.leadTwo)
       if bool(getattr(lead, 'present', False)) and bool(getattr(lead, 'radar', False)) and int(getattr(lead, 'radarTrackId', -1)) >= 0
     )
     frame = AdjacentFrame(

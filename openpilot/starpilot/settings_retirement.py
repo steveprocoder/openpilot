@@ -1,8 +1,9 @@
-"""Retire redundant switches once, preserving their effective saved behavior."""
+"""Reconcile one-time settings changes before default creation and consumers."""
 
 import base64
 import json
 import hashlib
+import os
 
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.longitudinal.profile_document import (
@@ -22,10 +23,18 @@ def retire_settings(params):
   """Run parked after state admission and before default creation/consumers.
 
   Write child reconciliation before retiring each parent. Corrupt switches are
-  archived in an optional document and treated as Off; this never enables a
-  dormant feature. Returns concrete reconciliation issues for manager logging.
+  archived in an optional document and treated as Off. Smoothing enrollment
+  is independent of retired switches and preserves later strength changes.
+  Returns concrete reconciliation issues for manager logging.
   """
   issues = []
+  smoothing_migrated, readable = read_saved(params, "HighwaySmoothingZeroDefaultApplied", 8)
+  if readable and smoothing_migrated is None:
+    params.put("HighwaySmoothingLevel", 10.0, block=True)
+    params.put_bool("HighwaySmoothingDefaultApplied", True, block=True)
+    params.put_bool("HighwaySmoothingZeroDefaultApplied", True, block=True)
+  elif not readable or smoothing_migrated != b"1":
+    issues.append("Invalid highway smoothing enrollment state retained; saved strength unchanged")
   evidence = {}
   evidence_writable = True
   raw, readable = read_saved(params, EVIDENCE_KEY, 65536)
@@ -88,8 +97,11 @@ def retire_settings(params):
     if not readable or master not in (None, b"0", b"1"):
       archive("QOLLongitudinal", master, "Invalid cruise switch; inactive cruise features restored to defaults", readable)
     if master != b"1":
-      for key in ("ForceStops", "ReverseCruise"):
-        params.put_bool(key, False, block=True)
+      fresh_install = (readable and master is None and not os.path.lexists(params.get_param_path("Version")) and
+                       not os.path.lexists(params.get_param_path("ForceStops")))
+      if not fresh_install:
+        params.put_bool("ForceStops", False, block=True)
+      params.put_bool("ReverseCruise", False, block=True)
       for key, value in (("CustomCruise", 1.0), ("CustomCruiseLong", 5.0)):
         params.put(key, value, block=True)
     params.remove("QOLLongitudinal")

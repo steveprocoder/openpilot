@@ -13,24 +13,25 @@ from openpilot.starpilot.speed_limits.vision.stop_signs import StopDetection, Ca
 
 def left_panel_region(image):
   height, width = image.shape[:2]
-  if image.dtype != np.uint8 or height < 32 or width < 128:
+  cv2 = model.cv2
+  if cv2 is None or image.dtype != np.uint8 or height < 32 or width < 128:
     return None
   left, right = int(width * .35), int(width * .45)
   top, bottom = int(height * .15), int(height * .70)
-  hsv = model.cv2.cvtColor(image[top:bottom, left:right], model.cv2.COLOR_BGR2HSV)
-  gray = model.cv2.cvtColor(image[top:bottom, left:right], model.cv2.COLOR_BGR2GRAY)
-  edges = model.cv2.morphologyEx(model.cv2.Canny(gray, 20, 60), model.cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-  contours, _ = model.cv2.findContours(edges, model.cv2.RETR_LIST, model.cv2.CHAIN_APPROX_SIMPLE)
+  hsv = cv2.cvtColor(image[top:bottom, left:right], cv2.COLOR_BGR2HSV)
+  gray = cv2.cvtColor(image[top:bottom, left:right], cv2.COLOR_BGR2GRAY)
+  edges = cv2.morphologyEx(cv2.Canny(gray, 20, 60), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+  contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
   matches = []
   for contour in contours:
-    x, y, w, h = model.cv2.boundingRect(contour)
+    x, y, w, h = cv2.boundingRect(contour)
     if not (14 <= w <= width * .08 and 18 <= h <= height * .20 and .4 <= w / h <= 1.5):
       continue
-    contour = model.cv2.convexHull(contour)
-    if top + y + h / 2 > height * .55 or model.cv2.contourArea(contour) < w * h * .75:
+    contour = cv2.convexHull(contour)
+    if top + y + h / 2 > height * .55 or cv2.contourArea(contour) < w * h * .75:
       continue
-    quad = model.cv2.approxPolyDP(contour, .02 * model.cv2.arcLength(contour, True), True)
-    if not 4 <= len(quad) <= 6 or not model.cv2.isContourConvex(quad):
+    quad = cv2.approxPolyDP(contour, .02 * cv2.arcLength(contour, True), True)
+    if not 4 <= len(quad) <= 6 or not cv2.isContourConvex(quad):
       continue
     patch = hsv[y:y + h, x:x + w]
     dark = (patch[:, :, 2] <= model.REGULATORY_DARK_VALUE_MAX) & (patch[:, :, 1] <= model.REGULATORY_DARK_SAT_MAX)
@@ -50,6 +51,29 @@ def left_panel_region(image):
     else:
       matches.append((box, (x1, y1, x1 + side, y1 + side)))
   return matches[0][1] if len(matches) == 1 else None
+
+
+def feedback_panel_region(image):
+  height, width = image.shape[:2]
+  cv2 = model.cv2
+  if cv2 is None or image.dtype != np.uint8 or min(height, width) < 384:
+    return None
+  left, bottom = int(width * .45), int(height * .65)
+  hsv = cv2.cvtColor(image[:bottom, left:], cv2.COLOR_BGR2HSV)
+  amber = cv2.inRange(hsv, np.array((5, 160, 120)), np.array((35, 255, 255)))
+  joined = cv2.morphologyEx(amber, cv2.MORPH_CLOSE, np.ones((21, 21), np.uint8))
+  _, _, stats, _ = cv2.connectedComponentsWithStats(joined)
+  matches = []
+  for x, y, w, h, area in stats[1:]:
+    if (8 <= w <= 160 and 5 <= h <= 100 and .8 <= w / h <= 4 and
+        area >= max(10, .12 * w * h) and np.count_nonzero(amber[y:y + h, x:x + w]) >= 10):
+      matches.append((int(x + left), int(y), int(w), int(h)))
+  if len(matches) != 1:
+    return None
+  x, y, w, h = matches[0]
+  x1 = max(0, min(width - 384, int(x + w / 2) - 192))
+  y1 = max(0, min(height - 384, y - 2 * h - 192))
+  return (x1, y1, x1 + 384, y1 + 384), matches[0]
 
 
 @dataclass(frozen=True)
@@ -85,7 +109,10 @@ class TrafficSignModelCore(model.VisionModelCore):
   def set_speed_enabled(self, enabled):
     if enabled == self.speed_enabled:
       return
-    new_face = SharedSpeedFaceVerifier(self._stop_face_filter.net) if enabled else None
+    new_face = None
+    if enabled:
+      assert self._stop_face_filter is not None
+      new_face = SharedSpeedFaceVerifier(self._stop_face_filter.net)
     try:
       detector = self._detector_for_mode(enabled)
       classifier = self._load_net("speed_limit_us_value_classifier.onnx", self.CLASSIFIER_SHA256) if enabled else None
@@ -127,6 +154,7 @@ class TrafficSignModelCore(model.VisionModelCore):
       self.net.rgb256 = None
 
   def infer(self, frame_bgr: np.ndarray) -> model.Detection | None:
+    assert self._stop_face_filter is not None
     self._stop_face_filter.begin_frame()
     self.stop_detections = ()
     try:
@@ -163,15 +191,24 @@ class TrafficSignModelCore(model.VisionModelCore):
     detection = super()._detect_sign_from_detector_classifier(frame_bgr)
     if detection is not None or self.net is None or model.DETECTOR_CLASSIFIER_REGION_MODE != 'right_roi':
       return detection
-    region = left_panel_region(frame_bgr)
+    feedback = feedback_panel_region(frame_bgr)
+    region = feedback[0] if feedback is not None else left_panel_region(frame_bgr)
     if region is not None:
       face = self._speed_face_filter
+      assert face is not None
       count, elapsed = face.last_forward_count, face.last_forward_duration_s
       face.begin_frame()
       try:
         x1, y1, x2, y2 = region
         proposals = model.VisionModelCore._collect_detector_classifier_proposals_from_region(
           self, frame_bgr[y1:y2, x1:x2], x1, y1, frame_bgr.shape[1], frame_bgr.shape[0], model.US_DETECTOR_MIN_CONFIDENCE)
+        if feedback is not None:
+          x, y, w, h = feedback[1]
+          # Read only a separately detected plate above the feedback digits.
+          proposals = sorted((p for p in proposals if p[1] == 0 and p[2][3] <= y and
+                              p[2][1] >= y - 6 * max(w, h) and
+                              abs((p[2][0] + p[2][2]) / 2 - (x + w / 2)) <= max(w, h)),
+                             reverse=True)[:model.MODEL_PROPOSAL_MAX_COUNT]
         detection = super()._detect_sign_from_detector_classifier(frame_bgr, proposals=proposals)
       finally:
         face.last_forward_count += count
@@ -187,6 +224,7 @@ class TrafficSignModelCore(model.VisionModelCore):
       return None
     candidate, rgb, raw, index = record
     face = self._speed_face_filter
+    assert face is not None
     count, elapsed = face.last_forward_count, face.last_forward_duration_s
     face.begin_frame()
     self._tiny_recovery = True
@@ -220,7 +258,10 @@ class TrafficSignModelCore(model.VisionModelCore):
       candidates.append(((confidence, 0, (x1, y1, x2, y2)), self.net.rgb256, speed[0, :4, index].copy(), int(index)))
       boxes.append((x1, y1, w, h))
       scores.append(confidence)
-    keep = np.asarray(model.cv2.dnn.NMSBoxes(boxes, scores, .8, .4)).reshape(-1) if boxes else []
+    keep = []
+    if boxes:
+      assert model.cv2 is not None
+      keep = np.asarray(model.cv2.dnn.NMSBoxes(boxes, scores, .8, .4)).reshape(-1)
     self._tiny_candidate = candidates[int(keep[0])] if len(keep) == 1 else None
 
   def _collect_detector_classifier_proposals_from_region(self, frame_bgr, origin_x, origin_y,
@@ -235,13 +276,15 @@ class TrafficSignModelCore(model.VisionModelCore):
     if self.net is not None:
       height, width = frame_bgr.shape[:2]
       ratio = min(self.detector_input_size / height, self.detector_input_size / width)
+      stop_filter = self._stop_face_filter
+      assert stop_filter is not None
       self.stop_detections += decode_stop_signs(
         self.net.stops, ratio=ratio,
         pad_width=(self.detector_input_size - round(width * ratio)) / 2,
         pad_height=(self.detector_input_size - round(height * ratio)) / 2,
         region_width=width, region_height=height, origin_x=origin_x, origin_y=origin_y,
         full_frame_width=full_frame_width, full_frame_height=full_frame_height, threshold=self.STOP_THRESHOLD,
-        accept_dense_id=lambda index: self._stop_face_filter.accept(self.net.rgb256, self.net.stops, index))
+        accept_dense_id=lambda index: stop_filter.accept(self.net.rgb256, self.net.stops, index))
       if getattr(self, 'speed_enabled', True) and model.DETECTOR_CLASSIFIER_REGION_MODE == 'right_roi' and origin_x > 0:
         self._capture_small_sign(ratio=ratio, pad_width=(self.detector_input_size - round(width * ratio)) / 2,
                                  pad_height=(self.detector_input_size - round(height * ratio)) / 2,
@@ -285,6 +328,7 @@ class TrafficSignModelCore(model.VisionModelCore):
   def _forward_stop_detector_region(self, frame_bgr):
     shape = (self.detector_input_size, self.detector_input_size)
     letterboxed, _, _, _ = self._letterbox(frame_bgr, shape=shape)
+    assert model.cv2 is not None
     blob = model.cv2.dnn.blobFromImage(letterboxed, scalefactor=1 / 255.0, size=shape, swapRB=True, crop=False)
     self.net.setInput(blob)
     began = time.monotonic()

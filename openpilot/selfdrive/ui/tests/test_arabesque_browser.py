@@ -99,6 +99,18 @@ def test_transient_launcher_has_no_host_data_or_display_privileges():
   assert not any('NO_SANDBOX' in part or 'disable-sandbox' in part for part in command)
 
 
+def test_agnos_background_memory_cap_is_lifted_only_when_present(tmp_path, monkeypatch):
+  dropin = tmp_path / 'background.conf'
+  monkeypatch.setattr(runtime, 'BACKGROUND_LIMIT', dropin)
+  for build in (lambda: runtime.launch_command('u', 'test', 1440, 650, 20, 'shm'), lambda: runtime.preparation_command('u', 'test')):
+    assert not any(part.startswith(('--property=Slice=', '--property=ExecStartPost=')) for part in build())
+  dropin.write_text('[Service]\nMemoryMax=128M\n')
+  for build in (lambda: runtime.launch_command('u', 'test', 1440, 650, 20, 'shm'), lambda: runtime.preparation_command('u', 'test')):
+    command = build()
+    assert '--property=Slice=app.slice' in command and '--property=MemoryMax=1G' in command
+    assert '--property=ExecStartPost=+/usr/bin/systemctl set-property --runtime u.service MemoryMax=1G' in command
+
+
 def test_first_use_preparer_is_temporary_supervised_and_resource_limited():
   command = runtime.preparation_command('arabesque-firefox-test', 'test')
   assert '--collect' in command
@@ -169,6 +181,7 @@ def test_first_use_prepares_without_frames_and_waits_before_launching(tmp_path, 
   try:
     assert not session.error and session._preparing and not session.buffers
     launch.assert_called_once()
+    assert session._listener is not None
     client.connect(session._listener.getsockname())
     session.poll()
     assert runtime.receive(client)[0] == {'type': 'prepare', 'operation': 'install', 'target': ''}
@@ -863,6 +876,7 @@ def test_completed_peer_can_close_before_the_next_owner_heartbeat(controller_own
   peer = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
   peer.settimeout(1)
   try:
+    assert session._listener is not None
     peer.connect(session._listener.getsockname())
     session.poll()
     _, descriptors = runtime.receive(peer, 1 if maintenance else 0)
@@ -888,6 +902,7 @@ def test_peer_closing_without_completion_still_fails(controller_owner, monkeypat
   peer = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
   peer.settimeout(1)
   try:
+    assert session._listener is not None
     peer.connect(session._listener.getsockname())
     session.poll()
     runtime.receive(peer)
@@ -910,12 +925,15 @@ def test_controller_survives_qualification_and_commits_only_after_upload_and_job
   job.settimeout(1)
   with (tmp_path / 'lock').open('w+') as lock:
     try:
+      assert session._listener is not None
       control.connect(session._listener.getsockname())
       session.poll()
       assert runtime.receive(control)[0]['operation'] == 'update'
       control_unit = session._unit
       runtime.packet(control, {'type': 'job', 'job': 'qualify', 'transaction': 'a' * 32, 'garbage': []}, [lock.fileno()])
       session.poll()
+      assert session._job is not None
+      assert session._job._listener is not None
       job.connect(session._job._listener.getsockname())
       session.poll()
       init, fds = runtime.receive(job, 3)
@@ -955,6 +973,7 @@ def test_maintenance_can_exceed_45_seconds_but_qualification_needs_gpu_ack(contr
   peer = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
   peer.settimeout(1)
   try:
+    assert session._listener is not None
     peer.connect(session._listener.getsockname())
     session.poll()
     _, fds = runtime.receive(peer, 1 if purpose == 'copy' else 3)

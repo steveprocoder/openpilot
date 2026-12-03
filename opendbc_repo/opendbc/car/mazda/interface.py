@@ -41,6 +41,20 @@ def steer_torque_scale(params=None) -> float:
   return value
 
 
+_CX5_EPS_SWAP_FW = {
+  ('engine', 0x7E0): b'PX2H-188K2-E'.ljust(24, b'\x00'),
+  ('transmission', 0x7E1): b'PYB2-21PS1-G'.ljust(24, b'\x00'),
+  ('eps', 0x730): b'KSD5-3210X-C-00'.ljust(24, b'\x00'),
+}
+
+
+def _has_cx5_eps_swap(car_fw):
+  observed = {(str(fw.ecu), fw.address, bytes(fw.fwVersion)) for fw in car_fw
+              if fw.brand == 'mazda' and fw.bus == 0 and fw.subAddress == 0 and not fw.logging and
+              (str(fw.ecu), fw.address) in _CX5_EPS_SWAP_FW}
+  return observed == {(ecu, address, version) for (ecu, address), version in _CX5_EPS_SWAP_FW.items()}
+
+
 class CarInterface(CarInterfaceBase):
   CarState = CarState
   CarController = CarController
@@ -106,7 +120,10 @@ class CarInterface(CarInterfaceBase):
 
     CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)
 
-    if candidate not in (CAR.MAZDA_CX5_2022, CAR.MAZDA_3_2019, CAR.MAZDA_CX_30, CAR.MAZDA_CX_50, CAR.MAZDA_3_2023, CAR.MAZDA_CX_30_2023):
+    eps_swap = candidate == CAR.MAZDA_CX5 and _has_cx5_eps_swap(car_fw)
+    # The low-speed GEN1 profiles still use the EPS LKAS_BLOCK signal in CarState.
+    if candidate not in (CAR.MAZDA_CX5_2022, CAR.MAZDA_3_2019, CAR.MAZDA_CX_30, CAR.MAZDA_CX_50,
+                         CAR.MAZDA_3_2023, CAR.MAZDA_CX_30_2023) and not eps_swap:
       ret.minSteerSpeed = LKAS_LIMITS.DISABLE_SPEED * CV.KPH_TO_MS
 
     if p.get_bool("ManualTransmission"):

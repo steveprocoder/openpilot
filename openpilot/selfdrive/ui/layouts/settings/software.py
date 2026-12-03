@@ -4,8 +4,9 @@ import datetime
 from pathlib import Path
 from collections.abc import Callable
 from openpilot.common.time_helpers import system_time_valid
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import ui_state, live_params
 from openpilot.starpilot.software.preferences import AUTOMATIC_DOWNLOADS, automatic_downloads
+from openpilot.starpilot.ui.brand import home_description
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, trn
 from openpilot.system.ui.widgets import Widget, DialogResult
@@ -55,8 +56,8 @@ class SoftwareLayout(Widget):
   def __init__(self):
     super().__init__()
 
-    self._onroad_label = ListItem(lambda: tr("Updates are only downloaded while the car is off."))
-    self._version_item = text_item(lambda: tr("Current Version"), ui_state.params.get("UpdaterCurrentDescription") or "")
+    self._onroad_label = ListItem(lambda: tr("Updates are only downloaded while the car is off."), action_item=None)
+    self._version_item = text_item(lambda: tr("Current Version"), home_description(ui_state.params.get("UpdaterCurrentDescription") or ""))
     self._auto_updates_toggle = toggle_item(
       lambda: tr("Automatically Download Updates"),
       lambda: tr("Automatically download updates while offroad. Manual checks and downloads remain available."),
@@ -121,7 +122,7 @@ class SoftwareLayout(Widget):
     self._onroad_label.set_visible(ui_state.is_onroad())
 
     # Update current version and release notes
-    current_desc = ui_state.params.get("UpdaterCurrentDescription") or ""
+    current_desc = home_description(ui_state.params.get("UpdaterCurrentDescription") or "")
     current_release_notes = (ui_state.params.get("UpdaterCurrentReleaseNotes") or b"").decode("utf-8", "replace")
     self._version_item.action_item.set_text(current_desc)
     self._version_item.set_description(current_release_notes)
@@ -222,28 +223,34 @@ class SoftwareLayout(Widget):
       return
     def handle_uninstall_confirmation(result: DialogResult):
       if result == DialogResult.CONFIRM and ui_state.is_offroad() and (action_guard is None or action_guard()):
-        ui_state.params.put_bool("DoUninstall", True, block=True)
+        live_params(ui_state.params).put_bool("DoUninstall", True, block=True)
 
     dialog = ConfirmDialog(tr("Are you sure you want to uninstall?"), tr("Uninstall"), callback=handle_uninstall_confirmation)
     gui_app.push_widget(dialog)
 
   def _on_auto_updates_toggle(self, enabled: bool):
     if ui_state.is_offroad():
-      ui_state.params.put_bool(AUTOMATIC_DOWNLOADS, enabled, block=True)
+      live_params(ui_state.params).put_bool(AUTOMATIC_DOWNLOADS, enabled, block=True)
 
   def _on_error_log(self):
-    try:
-      text = Path("/data/error_logs/error.txt").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-      text = tr("No error log found.")
-    gui_app.push_widget(ConfirmDialog(text, tr("OK"), cancel_text="", rich=True))
+    error = ui_state.params.get("LastUpdateException") or ""
+    if isinstance(error, bytes):
+      error = error.decode("utf-8", "replace")
+    if error:
+      text = error[:4096]
+    else:
+      try:
+        text = Path("/data/error_logs/error.txt").read_text(encoding="utf-8", errors="replace")
+      except OSError:
+        text = tr("No error log found.")
+    gui_app.push_widget(ConfirmDialog(text, tr("OK"), cancel_text="", rich=not bool(error)))
 
   def _on_install_update(self):
     if not ui_state.is_offroad() or not ui_state.params.get_bool("UpdateAvailable"):
       return
     # Trigger reboot to install update
     self._install_btn.action_item.set_enabled(False)
-    ui_state.params.put_bool("DoReboot", True, block=True)
+    live_params(ui_state.params).put_bool("DoReboot", True, block=True)
 
   def _on_select_branch(self, action_guard: Callable[[], bool] | None = None):
     if not ui_state.is_offroad() or ui_state.params.get_bool("IsTestedBranch"):
@@ -269,7 +276,7 @@ class SoftwareLayout(Widget):
           self._branch_dialog is not None and self._branch_dialog.selection in branches and
           (action_guard is None or action_guard())):
         selection = self._branch_dialog.selection
-        ui_state.params.put("UpdaterTargetBranch", selection, block=True)
+        live_params(ui_state.params).put("UpdaterTargetBranch", selection, block=True)
         self._branch_btn.action_item.set_value(selection)
         self._download_btn.action_item.set_enabled(False)
         self._waiting_for_updater = True

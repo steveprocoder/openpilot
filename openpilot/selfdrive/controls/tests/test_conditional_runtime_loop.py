@@ -10,6 +10,8 @@ from unittest.mock import Mock, call, patch
 
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR
+from openpilot.common.test import require_value
+from openpilot.starpilot.audio.departure_alert import DepartureNotifications
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
@@ -17,7 +19,7 @@ from openpilot.selfdrive.controls import plannerd
 from openpilot.selfdrive.controls.radard import RadarD
 from openpilot.selfdrive.controls.plannerd import current_manual_event, queue_cruise_event
 from openpilot.starpilot.conditional_mode.planner_host import ConditionalPlannerHost, selected_follow_time
-from openpilot.starpilot.conditional_mode.policy import ModeChoice
+from openpilot.starpilot.conditional_mode.policy import ConditionalModePolicy, ManualIntent, ModeChoice
 from openpilot.starpilot.conditional_mode.preferences import CCMOptions, CEMOptions, SavedPreferences, encode_preferences
 from openpilot.starpilot.conditional_mode.projection import ConditionalOwnerContext, ObservedBool
 from openpilot.starpilot.conditional_mode.runtime_settings import DOCUMENT_KEY
@@ -151,6 +153,8 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
           settings = {'CONDITIONAL_MODE_REPLAY_RUNTIME': '0',
                       'SLC_REPLAY_RUNTIME': '0', 'CURVE_REPLAY_RUNTIME': '0', 'LONG_PLANNER_REPLAY_RUNTIME': '0'}
           with patch.dict(os.environ, settings, clear=True), patch.object(plannerd, 'Params', return_value=params), \
+               patch('openpilot.starpilot.audio.departure_alert.DepartureNotifications',
+                     side_effect=lambda: DepartureNotifications(params)), \
                patch.object(plannerd, 'config_realtime_process'), \
                patch.object(plannerd, 'ConditionalPlannerHost', wraps=ConditionalPlannerHost) as conditional_ctor, \
                patch.object(messaging, 'PubMaster') as publisher, \
@@ -184,7 +188,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       params.put_bool('ShowSpeedLimits', True, block=True)
       display, changed = owner.refresh(2_000_000_000)
       self.assertTrue(changed)
-      self.assertIsNotNone(display)
+      assert display is not None
       self.assertFalse(display.settings.enabled)
       self.assertFalse(display.vision_enabled)
       params.put('SLCPriority1', 'Vision', block=True)
@@ -242,6 +246,8 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       sm = Mock()
       sm.update.side_effect = EndLoop
       with patch.dict(os.environ, {}, clear=True), patch.object(plannerd, 'Params', return_value=params), \
+           patch('openpilot.starpilot.audio.departure_alert.DepartureNotifications',
+                     side_effect=lambda: DepartureNotifications(params)), \
            patch.object(plannerd, 'config_realtime_process'), \
            patch.object(messaging, 'PubMaster') as publisher, \
            patch.object(messaging, 'SubMaster', return_value=sm) as subscriber, patch.object(messaging, 'sub_sock'):
@@ -258,13 +264,14 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
           self.assertNotIn(service, subscriber.call_args.kwargs[check])
       self.assertIsNone(plannerd.SavedSlcLifecycle(params, cp, {}).refresh(1_000_000_000)[0])
 
-  def test_automatic_chill_ignores_retired_slc_modes_but_keeps_native_radar_veto(self):
+  def test_retired_chill_setting_maps_to_cem_and_native_radar_still_vetoes_ccm(self):
     cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
     planner = LongitudinalPlanner(cp, init_v=25.0)
     with tempfile.TemporaryDirectory() as directory:
       params = Params(directory)
       params.put(DOCUMENT_KEY, json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.CCM))), block=True)
       owner = ConditionalPlannerHost(params)
+      ccm_policy = ConditionalModePolicy()
       stamp = MONO
       radar = RadarD(adjacent_enabled=True, radar_available=True,
                      clock_pair_fn=lambda: (stamp + 1_000_000, BOOT + stamp - MONO + 1_000_000, 1000))
@@ -334,14 +341,30 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
         current, _ = owner.sample(sm, cp, planner, now_mono_ns=stamp + 2_000_000,
                                    now_boot_ns=BOOT + stamp - MONO + 2_000_000, sample_skew_ns=1000,
                                    drive_id=MONO - 1_000_000_000, native_plan_valid=True)
+        self.assertIs(current.choice, ModeChoice.CEM)
+        projected = require_value(current.projected)
+        authority = projected.authority
+        if authority is None:
+          ccm_policy.reset()  # The initial subscription barrier has no fresh authority yet.
+          ccm_decision = None
+        else:
+          ccm_decision = ccm_policy.step((stamp + 2_000_000) / 1e9, ModeChoice.CCM, ManualIntent.NONE, authority, projected.scene)
         self.assertEqual(legacy.read_bytes(), saved_modes[index % len(saved_modes)])
         if 20 <= index < 30:
+          assert current.projected is not None
           self.assertIs(current.projected.scene.adjacent_lead_ambiguous, False)
-          self.assertEqual(current.decision.reason.value, 'ccm_speed')
+          assert current.decision is not None
+          self.assertEqual(current.decision.reason.value, 'no_trigger')
+          assert ccm_decision is not None
+          self.assertEqual(ccm_decision.reason.value, 'ccm_speed')
+          self.assertIs(ccm_decision.requested_experimental, False)
           self.assertIs(current.override_experimental, False)
+      assert current.projected is not None
       self.assertIs(current.projected.scene.adjacent_lead_ambiguous, True)
-      self.assertEqual(current.decision.reason.value, 'ccm_veto')
-      self.assertIs(current.override_experimental, True)  # Real adjacent radar veto exits Chill immediately.
+      assert ccm_decision is not None
+      self.assertEqual(ccm_decision.reason.value, 'ccm_veto')
+      assert ccm_decision is not None
+      self.assertIs(ccm_decision.requested_experimental, True)  # Real adjacent radar veto exits Chill immediately.
 
   def test_current_build_disabled_scenes_make_chill_launch_known(self):
     cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
@@ -396,8 +419,8 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       assert proposal.projected is not None
       self.assertFalse(proposal.projected.scene.traffic_mode)
       self.assertFalse(proposal.projected.scene.stop_sign_confirmed)
-      self.assertIsNotNone(proposal.projected.stop_source_observed_mono_s)
-      self.assertIsNotNone(proposal.projected.slower_source_observed_mono_s)
+      assert proposal.projected.stop_source_observed_mono_s is not None
+      assert proposal.projected.slower_source_observed_mono_s is not None
 
       # A future enabled traffic owner with no fresh frame stays unknown. Its
       # absence cannot be silently converted into a clear traffic scene.
@@ -466,6 +489,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       proposal, _ = owner.sample(sm, cp, planner, now_mono_ns=stamp + 1_000_000,
                                  now_boot_ns=BOOT + 51_000_000, sample_skew_ns=1000,
                                  drive_id=MONO, manual_event=current_manual_event(manual, stamp + 1_000_000, stamp))
+      assert owner.manual_state is not None
       self.assertEqual(owner.manual_state.intent.value, 'force_experimental')
       self.assertTrue(proposal.override_experimental)
       params.put('LKASButtonControl', 0, block=True)
@@ -475,10 +499,12 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       planner.update(sm)
       owner.sample(sm, cp, planner, now_mono_ns=later + 1_000_000, now_boot_ns=BOOT + 101_000_000,
                    sample_skew_ns=1000, drive_id=MONO, manual_event=receipt(2, later, fingerprint))
+      assert owner.manual_state is not None
       self.assertEqual(owner.manual_state.intent.value, 'force_experimental')
       params.put('LKASButtonControl', 5, block=True)
       owner.sample(sm, cp, planner, now_mono_ns=later + 2_000_000, now_boot_ns=BOOT + 102_000_000,
                    sample_skew_ns=1000, drive_id=MONO, manual_event=receipt(2, later, fingerprint))
+      assert owner.manual_state is not None
       self.assertEqual(owner.manual_state.intent.value, 'force_experimental')  # Denied receipt cannot rearm.
 
   def test_actual_mpc_headway_settings_and_model_lane_join_without_manual_owner(self):
@@ -509,12 +535,15 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
         proposal, snapshot = owner.sample(sm, cp, planner, now_mono_ns=event + 1_000_000,
                                           now_boot_ns=BOOT + index * 50_000_000 + 1_000_000,
                                           sample_skew_ns=1000, drive_id=MONO)
+        assert snapshot is not None
         self.assertEqual(proposal.settings_revision, snapshot.revision)
+        assert proposal.projected is not None
         self.assertEqual(proposal.projected.scene.lane_available, False if index == 4 else None)
         self.assertTrue(proposal.override_experimental)  # Explicit nonpersistent saved choice starts at NONE.
         status = owner.status.attach(None, proposal, snapshot, now_ns=event + 1_000_000,
                                      drive_id=MONO, model_ns=event, car_state_ns=event)
         observed = messaging.log_from_bytes(status.to_bytes()).slcState.conditionalMode
+        assert snapshot is not None
         self.assertEqual(observed.settingsRevision, snapshot.revision)
         self.assertTrue(observed.hasOverride)
         self.assertEqual(str(observed.status), 'proposed')

@@ -54,14 +54,14 @@ class SoundDownloadTests(unittest.TestCase):
     self.parked = [True]
     self.managers = []
 
-  def manager(self, payload, opener=None, slug="duck", digest=None, size=None):
+  def manager(self, payload, opener=None, slug="duck", digest=None, size=None, selection=lambda: None):
     self.catalog.write_text(json.dumps({"version": 1, "packs": [{
       "id": slug, "name": "Duck", "path": f"theme/Themes/{slug}/sounds.zip",
       "size": len(payload) if size is None else size,
       "sha256": hashlib.sha256(payload).hexdigest() if digest is None else digest,
     }]}))
     manager = SoundDownloads(lambda: self.parked[0], self.root, self.catalog,
-                             opener=opener or (lambda url, timeout: io.BytesIO(payload)))
+                             opener=opener or (lambda url, timeout: io.BytesIO(payload)), selection=selection)
     self.managers.append(manager)
     self.addCleanup(manager.close)
     return manager
@@ -74,6 +74,35 @@ class SoundDownloadTests(unittest.TestCase):
         return manager.snapshot()
       time.sleep(.005)
     self.fail("download did not finish")
+
+  def test_remove_only_parked_inactive_download(self):
+    selected = ["duck"]
+    manager = self.manager(archive({"engage.wav": wav()}), selection=lambda: selected[0])
+    manager.action("download", {"pack": "duck"})
+    self.assertTrue(self.finish(manager)["packs"][0]["installed"])
+    manager._thread.join(timeout=2)
+    for pack in ("stock", "starpilot", "../duck"):
+      with self.assertRaises(SoundDownloadError):
+        manager.action("delete", {"pack": pack})
+    with self.assertRaisesRegex(SoundDownloadError, "select a different"):
+      manager.action("delete", {"pack": "duck"})
+    selected[0] = "stock"
+    self.parked[0] = False
+    with self.assertRaisesRegex(SoundDownloadError, "park the car"):
+      manager.action("delete", {"pack": "duck"})
+    self.parked[0] = True
+    keep = self.root / "duck" / "unrelated.txt"
+    keep.write_text("keep")
+    with self.assertRaisesRegex(SoundDownloadError, "could not be removed"):
+      manager.action("delete", {"pack": "duck"})
+    self.assertEqual(keep.read_text(), "keep")
+    keep.unlink()
+    result = manager.action("delete", {"pack": "duck"})
+    self.assertFalse(result["packs"][0]["installed"])
+    self.assertIsNone(result["job"])
+    self.assertFalse((self.root / "duck").exists())
+    manager.action("download", {"pack": "duck"})
+    self.assertTrue(self.finish(manager)["packs"][0]["installed"])
 
   def test_install_and_loader(self):
     payload = archive({"sounds/": b"", "sounds/engage.wav": wav(2000),
@@ -100,6 +129,23 @@ class SoundDownloadTests(unittest.TestCase):
     assert sounds is not None
     self.assertAlmostEqual(sounds["engage.wav"][0], 2000 / 32768)
     self.assertAlmostEqual(sounds["disengage.wav"][0], 1000 / 32768)
+
+  def test_named_eras_download_select_and_cache_independently(self):
+    stock = self.base / "stock"
+    stock.mkdir()
+    (stock / "engage.wav").write_bytes(wav(500))
+    for slug, sample in (("old_engage_sounds", 1000), ("classic_openpilot", 2000)):
+      manager = self.manager(archive({"engage.wav": wav(sample)}), slug=slug)
+      manager.action("download", {"pack": slug})
+      self.assertEqual(self.finish(manager)["job"]["state"], "complete")
+    selected = self.base / "SoundPack"
+    loader = SoundPackLoader(Params(selected), stock, self.root)
+    for now, (slug, sample) in enumerate((("old_engage_sounds", 1000), ("classic_openpilot", 2000), ("old_engage_sounds", 1000))):
+      selected.write_text(slug)
+      loaded = loader.refresh(("engage.wav",), now)
+      assert loaded is not None
+      self.assertAlmostEqual(loaded["engage.wav"][0], sample / 32768)
+      self.assertIsNone(loader.refresh(("engage.wav",), now + .5))
 
   def test_truncation_and_checksum_fail_without_publish(self):
     payload = archive({"engage.wav": wav()})

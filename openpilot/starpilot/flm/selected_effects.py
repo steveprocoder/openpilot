@@ -345,7 +345,10 @@ def _selected_source(parent):
     policy = getattr(getattr(parent, 'starpilot_extension', None), 'policy', None)
     if getattr(parent, 'flm_surface', None) is not None or getattr(policy, 'surface', None) is not None:
       return None
-    return source if type(source) is ManualEffects else None
+    if type(source) is not ManualEffects:
+      return None
+    from openpilot.starpilot.flm.offroad_runtime import selected_route
+    return selected_route(parent) or source
   if getattr(parent, 'route_flm_effects', None) is not None:
     from openpilot.starpilot.flm.offroad_runtime import selected_route
 
@@ -354,9 +357,11 @@ def _selected_source(parent):
 
 
 def manual(parent):
+  from openpilot.starpilot.flm.manual_coordinates import ManualEffects
   policy = getattr(getattr(parent, 'starpilot_extension', None), 'policy', None)
   return (
-    getattr(parent, 'manual_flm_effects', None) is not None or getattr(parent, 'flm_surface', None) is not None or getattr(policy, 'surface', None) is not None
+    (getattr(parent, 'manual_flm_effects', None) is not None and type(parent.manual_flm_effects) is not ManualEffects)
+    or getattr(parent, 'flm_surface', None) is not None or getattr(policy, 'surface', None) is not None
   )
 
 
@@ -372,7 +377,7 @@ def bounded_profile_on_limited_frame(parent):
 
   owner = getattr(parent, 'automatic_flm_effects', None)
   return (
-    type(owner) in (TrackingTrialOwner, EffectReplaySource, EffectReplayRecordedSource)
+    owner is not None and type(owner) in (TrackingTrialOwner, EffectReplaySource, EffectReplayRecordedSource)
     and type(owner.source) is CanonicalSurfaceEffects
     and owner.source.allow_limited_profile
   )
@@ -565,9 +570,12 @@ class EffectReplayTransition:
       group = {n: self.applied[n] for n in self.names}
       self.__source = CanonicalSurfaceEffects(group, self.trial.selected_baseline_revision, accumulated=self.applied, allow_limited_profile=True)
       self.__source_key = key
-    source.source = self.__source
+    effects = self.__source
+    if effects is None:
+      raise ValueError("Missing confirmed replay effects")
+    source.source = effects
     # The ordinary _run -> begin_frame path still resets ALL call counters and
     # enforces the real frame clock. No mutable frame state crosses transitions.
-    source.original_effect_anchor = source.source.original_effect_anchor
-    source.applied_coordinates = source.source.applied_coordinates
+    source.original_effect_anchor = effects.original_effect_anchor
+    source.applied_coordinates = effects.applied_coordinates
     return source

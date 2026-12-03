@@ -1,4 +1,5 @@
-#pragma once
+#ifndef SAFETY_MODES_HYUNDAI_CANFD_H
+#define SAFETY_MODES_HYUNDAI_CANFD_H
 
 #include "opendbc/safety/declarations.h"
 #include "opendbc/safety/modes/hyundai_common.h"
@@ -527,7 +528,77 @@ static void hyundai_canfd_ioniq6_optional_rx_hook(const CANPacket_t *msg) {
   }
 }
 
+#if defined(ALLOW_DEBUG) && !defined(STM32F4)
+static bool hyundai_kona_ccnc_feedback = false;
+typedef struct {
+  bool seen;
+  uint8_t counter;
+  uint32_t ts;
+} HyundaiKonaLfaState;
+
+static HyundaiKonaLfaState hyundai_kona_camera;
+static HyundaiKonaLfaState hyundai_kona_host;
+
+static bool hyundai_kona_lfa_valid(const CANPacket_t *msg) {
+  return !msg->extended && (GET_LEN(msg) == 16U) &&
+         (hyundai_canfd_get_checksum(msg) == (hyundai_common_canfd_compute_checksum(msg) ^ 0x041DU));
+}
+
+static void hyundai_kona_camera_rx(const CANPacket_t *msg) {
+  if (hyundai_kona_ccnc_feedback && (msg->addr == 0x12AU) && (msg->bus == 2U) &&
+      msg->fd && hyundai_kona_lfa_valid(msg)) {
+    const uint32_t now = microsecond_timer_get();
+    const uint8_t delta = (uint8_t)(msg->data[2] - hyundai_kona_camera.counter);
+    if (!hyundai_kona_camera.seen || (safety_get_ts_elapsed(now, hyundai_kona_camera.ts) > 50000U) ||
+        ((delta > 0U) && (delta <= 127U))) {
+      hyundai_kona_camera.seen = true;
+      hyundai_kona_camera.counter = msg->data[2];
+      hyundai_kona_camera.ts = now;
+    }
+  }
+}
+
+static uint8_t hyundai_kona_button_checksum(const CANPacket_t *msg) {
+  uint8_t crc = 0U;
+  for (int i = 1; i < 8; i++) {
+    crc = crc8_update(crc, msg->data[i], 0x1DU);
+  }
+  return crc ^ 0x97U;
+}
+
+static bool hyundai_kona_button_forward_blocked(const CANPacket_t *msg) {
+  return hyundai_kona_ccnc_feedback && (msg->addr == 0x1CFU) && (msg->bus == 0U) &&
+         (msg->extended || (GET_LEN(msg) != 8U) ||
+          (((msg->data[2] & 0x28U) != 0U) && (msg->data[0] != hyundai_kona_button_checksum(msg))));
+}
+
+static void hyundai_kona_forward_output(const CANPacket_t *msg, CANPacket_t *output, bool *replaced) {
+  if (hyundai_kona_ccnc_feedback && (msg->addr == 0x1CFU) && (msg->bus == 0U) && ((msg->data[2] & 0x28U) != 0U)) {
+    *output = *msg;
+    output->data[2] &= 0xD7U;
+    output->data[0] = hyundai_kona_button_checksum(output);
+    *replaced = true;
+  }
+
+  if (hyundai_kona_ccnc_feedback && (msg->addr == 0xEAU) && (msg->bus == 0U) &&
+      msg->fd && !msg->extended && (GET_LEN(msg) == 24U) &&
+      ((msg->data[3] & 7U) == 0U) && ((msg->data[6] & 0xFCU) == 0U) &&
+      ((msg->data[6] & 3U) <= 1U) && (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg))) {
+    // The physical EPS frame is still used unchanged by the vehicle and RX safety.
+    *output = *msg;
+    output->data[6] = 0x04U;
+    const uint16_t checksum = hyundai_common_canfd_compute_checksum(output);
+    output->data[0] = (uint8_t)checksum;
+    output->data[1] = (uint8_t)(checksum >> 8U);
+    *replaced = true;
+  }
+}
+#endif
+
 static void hyundai_canfd_optional_rx_hook(const CANPacket_t *msg) {
+#if defined(ALLOW_DEBUG) && !defined(STM32F4)
+  hyundai_kona_camera_rx(msg);
+#endif
   hyundai_daw_rx(msg);
   if (hyundai_canfd_ioniq6_long && (msg->bus == 1U)) {
     hyundai_canfd_ioniq6_optional_rx_hook(msg);
@@ -820,12 +891,15 @@ static safety_config hyundai_canfd_gv60_extend_tx(const safety_config original, 
 }
 #endif
 
+#define HYUNDAI_CANFD_STEER_MAX_TORQUE 409
+#define HYUNDAI_CANFD_STEER_MAX_RATE_UP 10
+
 static bool hyundai_canfd_tx_hook_valid(const CANPacket_t *msg) {
   static uint8_t hyundai_canfd_ioniq6_lfa_mirror[4] = {0};
   const TorqueSteeringLimits HYUNDAI_CANFD_STEERING_LIMITS = {
-    .max_torque = 409,
+    .max_torque = HYUNDAI_CANFD_STEER_MAX_TORQUE,
     .max_rt_delta = 375,
-    .max_rate_up = 10,
+    .max_rate_up = HYUNDAI_CANFD_STEER_MAX_RATE_UP,
     .max_rate_down = 3,
     .driver_torque_allowance = 250,
     .driver_torque_multiplier = 2,
@@ -1228,10 +1302,11 @@ static bool hyundai_canfd_tx_hook_valid(const CANPacket_t *msg) {
   return tx;
 }
 
-static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
+static bool hyundai_canfd_tx_hook_checked(const CANPacket_t *msg) {
   bool tx = false;
   const bool ordinary_angle_frame = hyundai_ordinary_angle_stock && ((msg->addr == 0x110U) || (msg->addr == 0x362U));
   bool ordinary_angle_valid = true;
+  const bool stock_angle_hda2 = hyundai_angle_aol_enabled && hyundai_canfd_lka_steer_msg && !hyundai_canfd_ccnc_ev_long;
   const bool independent_command = hyundai_angle_aol_enabled &&
     ((msg->addr == 0x50U) || (msg->addr == 0x110U) ||
      ((msg->addr == 0x12AU) && !hyundai_canfd_angle_observed_adas) || (msg->addr == 0xCBU));
@@ -1248,8 +1323,17 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
         ordinary_angle_valid &= (delta > 0U) && (delta <= 127U);
       }
     } else {
+      if (stock_angle_hda2) {
+        const uint32_t xor_out = (GET_LEN(msg) == 16U) ? 0x041DU : 0U;
+        ordinary_angle_valid = hyundai_ordinary_angle_owner_current() &&
+          (hyundai_canfd_get_checksum(msg) == (hyundai_common_canfd_compute_checksum(msg) ^ xor_out));
+      }
       hyundai_ordinary_angle_release();
     }
+  }
+  if (stock_angle_hda2 && ((msg->addr == 0x2A4U) || (msg->addr == 0x362U))) {
+    ordinary_angle_valid = hyundai_ordinary_angle_owner_current() &&
+      (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg));
   }
   if (hyundai_ordinary_angle_stock && !hyundai_angle_aol_enabled) {
     // Core whitelisting precedes this hook; relay is its only final denial.
@@ -1289,6 +1373,35 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     hyundai_ordinary_angle_release();
   }
   return tx;
+}
+
+static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
+  bool allowed;
+#if defined(ALLOW_DEBUG) && !defined(STM32F4)
+  if (hyundai_kona_ccnc_feedback && (msg->addr == 0x12AU)) {
+    const uint32_t now = microsecond_timer_get();
+    const uint8_t delta = (uint8_t)(msg->data[2] - hyundai_kona_host.counter);
+    const bool advancing = !hyundai_kona_host.seen ||
+                           (safety_get_ts_elapsed(now, hyundai_kona_host.ts) > 50000U) ||
+                           ((delta > 0U) && (delta <= 127U));
+    const bool active = ((msg->data[5] & 0xFEU) != 0U) || ((msg->data[6] & 0x3FU) != 8U);
+    const bool camera_current = hyundai_kona_camera.seen &&
+                                (safety_get_ts_elapsed(now, hyundai_kona_camera.ts) <= 50000U);
+    allowed = !relay_malfunction && advancing && hyundai_kona_lfa_valid(msg) &&
+              (!active || (!safety_rx_checks_invalid && aol_rx_healthy() &&
+                           lateral_controls_allowed() && camera_current)) &&
+              hyundai_canfd_tx_hook_checked(msg);
+    if (allowed) {
+      hyundai_kona_host.seen = true;
+      hyundai_kona_host.counter = msg->data[2];
+      hyundai_kona_host.ts = now;
+    }
+  } else
+#endif
+  {
+    allowed = hyundai_canfd_tx_hook_checked(msg);
+  }
+  return allowed;
 }
 
 static void hyundai_canfd_reset_ioniq6_state(void) {
@@ -1790,8 +1903,8 @@ static safety_config hyundai_canfd_init_validated(uint16_t supplied_param) {
       {0x1DA, 1, 32, .check_relay = false},
     };
     static const CanMsg ioniq6_long_lkas_alt_tx_msgs[] = {
-      {0x110, 0, 32, .check_relay = true, .disable_static_blocking = true},
-      {0x362, 0, 32, .check_relay = true, .disable_static_blocking = true},
+      {0x110, 0, 32, .check_relay = true},
+      {0x362, 0, 32, .check_relay = true},
       {0x12A, 1, 16, .check_relay = false},
       {0x1E0, 1, 16, .check_relay = false},
       {0x1A0, 1, 32, .check_relay = true, .check_relay_immediately = true},
@@ -2238,25 +2351,32 @@ static safety_config hyundai_canfd_init_validated(uint16_t supplied_param) {
   return ret;
 }
 
-static safety_config hyundai_canfd_init(uint16_t param) {
+static safety_config hyundai_canfd_init(uint16_t raw_param) {
   hyundai_daw_init(true, false);
   hyundai_canfd_reset_ioniq6_state();
   hyundai_ordinary_angle_reset();
-#ifdef ALLOW_DEBUG
+#if defined(ALLOW_DEBUG) && !defined(STM32F4) && !defined(PANDA_BODY)
+  hyundai_kona_ccnc_feedback = (raw_param == 0x1C0CU) && (alternative_experience == 32);
+  hyundai_kona_camera.seen = false;
+  hyundai_kona_host.seen = false;
+  const bool kona_profile_valid = (raw_param != 0x1C0CU) || hyundai_kona_ccnc_feedback;
+  const uint16_t param = hyundai_kona_ccnc_feedback ? 0x0C0CU : raw_param;
   const bool valid = !GET_FLAG(param, 32768U) || (param == 0x8015U) || (param == 0x8095U) ||
                      (param == 0x8815U) || (param == 0x8895U) ||
                      hyundai_canfd_gv60_long_param(param);
 #else
+  const bool kona_profile_valid = raw_param != 0x1C0CU;
+  const uint16_t param = raw_param;
   const bool valid = !GET_FLAG(param, 32768U);
 #endif
-  safety_config ret = {0};
+  safety_config ret = {.disable_forwarding = !kona_profile_valid};
   const bool marker_valid = GET_FLAG(param, 16384U) || !GET_FLAG(param, 2048U) ||
                             hyundai_canfd_stock_torque_aol_param(param) ||
 #ifdef ALLOW_DEBUG
                             (hyundai_canfd_torque_long_aol_param(param) && ((unsigned int)alternative_experience == 32U)) ||
 #endif
                             (param == 0x8815U) || (param == 0x8895U);
-  if (valid && marker_valid) {
+  if (kona_profile_valid && valid && marker_valid) {
     ret = hyundai_canfd_init_validated(param);
     const bool daw_profile = (param == 0x0011U) || (param == 0x0091U) || (param == 0x0811U) || (param == 0x0891U) ||
                              (param == 0x8015U) || (param == 0x8095U) || (param == 0x8815U) || (param == 0x8895U);
@@ -2271,7 +2391,13 @@ const safety_hooks hyundai_canfd_hooks = {
   .optional_rx = hyundai_canfd_optional_rx_hook,
   .tx = hyundai_canfd_tx_hook,
   .fwd = hyundai_canfd_fwd_hook,
+#if defined(ALLOW_DEBUG) && !defined(STM32F4)
+  .fwd_packet = hyundai_kona_button_forward_blocked,
+  .fwd_output = hyundai_kona_forward_output,
+#endif
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
   .compute_checksum = hyundai_common_canfd_compute_checksum,
 };
+
+#endif  // SAFETY_MODES_HYUNDAI_CANFD_H

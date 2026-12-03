@@ -73,6 +73,7 @@ class TestBoltManualFriction(unittest.TestCase):
         command, _ = selected.state_control()
         self.assertFalse(command.latActive)
         self.assertEqual(command.actuators.torque, 0.)
+        assert selected.torque_host is not None
         self.assertEqual(selected.torque_host.selected, selected.torque_host.vehicle)
 
   def test_estimator_default_cache_path_and_optin_fresh_session_without_gm_learning(self):
@@ -105,7 +106,7 @@ class TestBoltManualFriction(unittest.TestCase):
       settings.put(DOCUMENT_KEY, document, block=True)
       owner = FeatureSettingsOwner(settings, lambda _: True, vehicle_fingerprint=lambda: cp.carFingerprint,
                                    vehicle_params=lambda: cp)
-      state = owner.snapshot('torque', parked=True, system_long=True, lateral_context=True, metric=False)
+      state = owner.snapshot('torque/developer', parked=True, system_long=True, lateral_context=True, metric=False)
       self.assertFalse(any(row.key.startswith('torque:factor') for row in state.rows))
       original = owner._raw(DOCUMENT_KEY)
       request = FeatureSettingsRequest('torque:factor:mode', original, 'Custom', vehicle_fingerprint=cp.carFingerprint,
@@ -114,7 +115,7 @@ class TestBoltManualFriction(unittest.TestCase):
       self.assertEqual(owner._raw(DOCUMENT_KEY), original)
       document['vehicles'][str(cp.carFingerprint)]['factor'] = {'mode': 'custom', 'customValue': profile(cp)[0][0]}
       settings.put(DOCUMENT_KEY, document, block=True)
-      state = owner.snapshot('torque', parked=True, system_long=True, lateral_context=True, metric=False)
+      state = owner.snapshot('torque/developer', parked=True, system_long=True, lateral_context=True, metric=False)
       reset = next(row for row in state.rows if row.key == 'torque_reset_profile')
       request = FeatureSettingsRequest(reset.key, reset.source, '', confirmation=True,
                                        vehicle_fingerprint=cp.carFingerprint, capability=reset.capability, dependencies=reset.dependencies)
@@ -124,7 +125,7 @@ class TestBoltManualFriction(unittest.TestCase):
       Path(settings.get_param_path(DOCUMENT_KEY)).write_bytes(malformed)
       self.assertFalse(runtime_enabled(cp, settings))
       self.assertEqual(owner._raw(DOCUMENT_KEY), malformed)
-      invalid = owner.snapshot('torque', parked=True, system_long=True, lateral_context=True, metric=False)
+      invalid = owner.snapshot('torque/developer', parked=True, system_long=True, lateral_context=True, metric=False)
       self.assertTrue(any(row.key == 'torque_reset' for row in invalid.rows))
       self.assertEqual(owner._raw(DOCUMENT_KEY), malformed)
 
@@ -164,10 +165,13 @@ class TestBoltManualFriction(unittest.TestCase):
           for tick in range(300):
             stamp = now + tick * 10_000_000
             learned.logMonoTime['lateralTorqueParameters'] = stamp
+            assert host is not None
             host.apply(controls.LaC, host.sample(learned, now_ns=stamp, lat_active=True))
           self.assertAlmostEqual(controls.LaC.torque_params.friction, friction, places=6)
           self.assertAlmostEqual(controls.LaC.torque_params.latAccelOffset, basis[1], places=6)
+          assert host is not None
           self.assertFalse(host.allow_learning)
+          assert host is not None
           self.assertEqual(host.selected.source.value, 'user')
           if mode == ControllerMode.STARPILOT:
             self.assertEqual(controls.LaC.torque_from_lateral_accel(1., controls.LaC.torque_params),

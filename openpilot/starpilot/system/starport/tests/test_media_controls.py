@@ -41,7 +41,7 @@ def session_with_input(focused):
   session.audio, session.mode, session.input_channel, session.input_events = None, None, 3, 0
   session.touch, session.focused, session.keys = None, focused, KeyTracker()
   session.touch_events, session.events, session.actions = [], [], []  # ty: ignore[invalid-assignment]  # test double
-  session.event = lambda name, **values: session.events.append((name, values))  # ty: ignore[invalid-assignment]  # test double
+  session.event = lambda name, **values: session.events.append((name, values))
   session.media_control = session.actions.append
   return session
 
@@ -53,7 +53,7 @@ def test_session_sends_media_keys_even_on_the_cars_own_screen(focused):
   session.handle(3, INPUT_EVENT, keys(key(87, False)))
   session.handle(3, INPUT_EVENT, keys(key(88, True)))
   assert session.actions == ['next', 'previous']
-  assert ('media_key', {'action': 'next'}) in session.events
+  assert ('media_key', {'channel': 3, 'action': 'next'}) in session.events
 
 
 class Session:

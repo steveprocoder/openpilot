@@ -1,6 +1,10 @@
 import time
 from itertools import product
 
+from opendbc.car.hyundai.values import CAR
+from opendbc.car.structs import CarParams
+from opendbc.car.vin import is_valid_vin
+
 
 NORMAL_BUS_LAYOUT = {(2, 0x110): 32, (2, 0x362): 32, (1, 0x35): 32,
                      (1, 0xEA): 24, (1, 0xA0): 24, (1, 0x1A0): 32,
@@ -22,9 +26,37 @@ HDA2_NORMAL_BUS_LAYOUT = {(2, 0x50): 16, (2, 0x2A4): 24, (1, 0x35): 32, (1, 0xEA
                          (1, 0xA0): 24, (1, 0x1A0): 32, (1, 0x1CF): 8, (1, 0x130): 16}
 
 
+MIXED_CAN_NORMAL_BUS_LAYOUT = {(2, 0x50): 16, (2, 0x2A4): 24, (0, 0x251): 16,
+                               (1, 0x251): 8, (1, 0x386): 8, (1, 0x394): 8,
+                               (1, 0x4F1): 4, (1, 0x420): 8, (1, 0x421): 8}
+
+
 QUIET_CAMERA_NORMAL_BUS_LAYOUT = {(0, 0xEA): 24, (0, 0xA0): 24, (0, 0x1A0): 32, (0, 0x60): 32,
                                   (0, 0x35): 32, (0, 0x1CF): 8, (0, 0x130): 16,
                                   **{(1, address): 32 for address in range(0x210, 0x220)}}
+
+
+def kona_electric_se_candidate(vin, fingerprint, car_fw):
+  if not is_valid_vin(vin) or vin[:8] != 'KM8K23AG' or vin[9] != 'P':
+    return None
+
+  layout = {(0, 0x251): 8, (0, 0x371): 8, (0, 0x386): 8, (0, 0x394): 8, (0, 0x4F1): 4,
+            (0, 0x592): 8, (1, 0x329): 8, (2, 0x340): 8}
+  if any(fingerprint.get(bus, {}).get(addr) != length for (bus, addr), length in layout.items()):
+    return None
+  if any(frames.keys() & {0x420, 0x421} for frames in fingerprint.values()):
+    return None
+
+  ecu = CarParams.Ecu
+  if any(fw.ecu == ecu.fwdRadar or (fw.address == 0x7D0 and fw.brand == 'hyundai') for fw in car_fw):
+    return None
+  observed_fw = {(fw.ecu.raw, fw.address, bytes(fw.fwVersion)) for fw in car_fw
+                 if fw.brand == 'hyundai' and fw.bus == 0 and not fw.subAddress and not fw.logging}
+  expected_fw = {
+    (ecu.eps, 0x7D4, b'\xf1\x00OSP MDPS C 1.00 1.02 56310K4261\x00 4OEPC102'),
+    (ecu.fwdCamera, 0x7C4, b'\xf1\x00OSP LKA  AT USA LHD 1.00 1.04 99211-J9200 904'),
+  }
+  return CAR.HYUNDAI_KONA_EV_2023_NON_SCC if expected_fw <= observed_fw else None
 
 
 def _canfd_variant_layouts():
@@ -59,8 +91,9 @@ def normal_bus_topology(can_recv, *, clock=time.monotonic):
   hda2_invalid = False
   hda1_observed = {}
   hda1_invalid = False
-  variants_observed = [{} for _ in CANFD_VARIANT_LAYOUTS]
-  variants_invalid = [False for _ in CANFD_VARIANT_LAYOUTS]
+  alternate_layouts = (*CANFD_VARIANT_LAYOUTS, MIXED_CAN_NORMAL_BUS_LAYOUT)
+  variants_observed = [{} for _ in alternate_layouts]
+  variants_invalid = [False for _ in alternate_layouts]
   for _ in range(24):
     if clock() >= deadline:
       break
@@ -76,7 +109,7 @@ def normal_bus_topology(can_recv, *, clock=time.monotonic):
                 return False
               original_invalid = True
             received[key] = length
-        for index, layout in enumerate(CANFD_VARIANT_LAYOUTS):
+        for index, layout in enumerate(alternate_layouts):
           if key in layout:
             if len(frame.dat) != layout[key]:
               variants_invalid[index] = True
@@ -98,6 +131,6 @@ def normal_bus_topology(can_recv, *, clock=time.monotonic):
                                   not hda1_invalid and hda1_observed == HDA1_NORMAL_BUS_LAYOUT)):
       return True
     if any(not invalid and received == layout and (not original_invalid or (2, 0x50) in layout)
-           for layout, received, invalid in zip(CANFD_VARIANT_LAYOUTS, variants_observed, variants_invalid, strict=True)):
+           for layout, received, invalid in zip(alternate_layouts, variants_observed, variants_invalid, strict=True)):
       return True
   return False

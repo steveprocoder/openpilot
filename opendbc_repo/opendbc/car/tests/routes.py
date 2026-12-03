@@ -19,9 +19,12 @@ from opendbc.car.body.values import CAR as COMMA
 from opendbc.car.byd.values import CAR as BYD
 from opendbc.car.psa.values import CAR as PSA
 from opendbc.car.mg.values import CAR as MG
+from opendbc.car.leapmotor.values import CAR as LEAPMOTOR
 
-# Configurations with source tests but no matching recorded route.
+# Configurations with source tests but no matching CI recording.
 unrecorded_route_gaps = {
+  HYUNDAI.HYUNDAI_I30_2026: "hyundai/tests/test_hyundai.py",
+  SUBARU.SUBARU_CROSSTREK_2018: "subaru/tests/test_supported_firmware.py",
   GM.CHEVROLET_VOLT_CC: "gm/tests/test_volt_cc_gas.py",
   GM.CHEVROLET_MALIBU_HYBRID_CC: "gm/tests/test_ordinary_cc.py",
   TOYOTA.TOYOTA_PRIUS_RETROFIT: "toyota/tests/test_retrofit.py",
@@ -29,6 +32,7 @@ unrecorded_route_gaps = {
   VOLVO.VOLVO_XC40_RECHARGE: "volvo/tests/test_cma.py",
   VOLVO.VOLVO_S60_RECHARGE: "volvo/tests/test_cma.py",
   VOLVO.POLESTAR_2: "volvo/tests/test_cma.py",
+  VOLVO.VOLVO_V60: "volvo/tests/test_eucd.py",
 }
 
 # FIXME: add routes for these cars
@@ -104,6 +108,7 @@ non_tested_cars = [
   HYUNDAI.HYUNDAI_ELANTRA_2022_NON_SCC,
   HYUNDAI.HYUNDAI_ELANTRA_HEV_2022_NON_SCC,
   HYUNDAI.HYUNDAI_KONA_EV_NON_SCC,
+  HYUNDAI.HYUNDAI_KONA_EV_2023_NON_SCC,
   HYUNDAI.HYUNDAI_KONA_NON_SCC,
   HYUNDAI.HYUNDAI_IONIQ_5_N,
   # Frozen exemptions only: these three angle hybrids have no validated route.
@@ -185,6 +190,8 @@ routes = [
   CarTestRoute("61a1b9e7a4eae0f6/00000000--79d85d1315", FORD.FORD_EXPEDITION_MK4),
   #TestRoute("f1b4c567731f4a1b/2018-04-30--10-15-35", FORD.FUSION),
 
+  # PR232 author-provided CN SDGM retrofit recording.
+  CarTestRoute("7f81d773c4790e25/00000043--345c402c84", GM.BUICK_ENVISION_SDGM, segment=0),
   CarTestRoute("7cc2a8365b4dd8a9/2018-12-02--12-10-44", GM.GMC_ACADIA),
   CarTestRoute("aa20e335f61ba898/2019-02-05--16-59-04", GM.BUICK_REGAL),
   CarTestRoute("75a6bcb9b8b40373/2023-03-11--22-47-33", GM.BUICK_LACROSSE),
@@ -448,6 +455,7 @@ routes = [
   CarTestRoute("c321c6b697c5a5ff/2020-06-23--11-04-33", SUBARU.SUBARU_FORESTER),
   CarTestRoute("791340bc01ed993d/2019-03-10--16-28-08", SUBARU.SUBARU_IMPREZA),
   CarTestRoute("8bf7e79a3ce64055/2021-05-24--09-36-27", SUBARU.SUBARU_IMPREZA_2020),
+  CarTestRoute("388aeb4f2701bd8e/00000061--74cbfdf20d", SUBARU.SUBARU_IMPREZA_2025, segment=2),
   CarTestRoute("8de015561e1ea4a0/2023-08-29--17-08-31", SUBARU.SUBARU_IMPREZA),  # openpilot longitudinal
   # CarTestRoute("c3d1ccb52f5f9d65/2023-07-22--01-23-20", SUBARU.OUTBACK, segment=9), # gen2 longitudinal, eyesight disabled
   CarTestRoute("1bbe6bf2d62f58a8/2022-07-14--17-11-43", SUBARU.SUBARU_OUTBACK, segment=10),
@@ -486,6 +494,8 @@ routes = [
   CarTestRoute("aebd8f1d4ea16066/000002d8--5850d3ea5c", TESLA.TESLA_MODEL_Y), # openpilot longitudinal
 
   CarTestRoute("5d61e2f6e1f247f3/00000054--d3dfb01b34", MG.MG_5_EV),
+
+  CarTestRoute("8ae32b57e2f9d13c/0000025f--a58bd2c2f5", LEAPMOTOR.LEAPMOTOR_B10),
 
   # Segments that test specific issues
   # Controls mismatch due to standstill threshold

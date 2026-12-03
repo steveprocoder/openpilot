@@ -1,8 +1,11 @@
 """Confirmation text for parked vehicle preferences."""
 
-VEHICLE_BOOL_KEYS = frozenset(("AlphaLongitudinalEnabled", "SubaruAvhStartup", "SubaruStopStartOff", "SubaruSNG", "SubaruRedneckCruise",
+from openpilot.starpilot.car.volkswagen.preferences import MUTE_CLUSTER_TAKEOVER
+
+VEHICLE_BOOL_KEYS = frozenset((MUTE_CLUSTER_TAKEOVER, "AlphaLongitudinalEnabled", "SubaruAvhStartup", "SubaruStopStartOff", "SubaruSNG",
+                              "SubaruRedneckCruise", "RedneckCruise", "ToyotaEnhancedBsm",
                               "GMPedalLongitudinal", "DisableOpenpilotLongitudinal", "LongPitch", "VoltSNG", "SNGHack", "GMAutoHold", "VoltOnePedalMode",
-                              "TeslaCoopSteering", "TeslaAOLScreenTap", "TeslaAOLDisengageOnBrake",
+                              "TeslaCoopSteering", "TeslaAOLDisengageOnBrake", "TeslaSpeedSync",
                               "RemoteStartBootsComma", "HKGRemoteStartBootsComma", "IgnoreIgnitionLine", "TeslaWakeOnCAN"))
 
 
@@ -16,6 +19,9 @@ def confirmation_question(request):
   if request.key == "AlphaLongitudinalEnabled":
     return (f"{verb} Alpha Longitudinal after the next startup? StarPilot will request speed control instead of factory ACC. " +
             "Automatic Emergency Braking may be disabled; exact startup checks still apply.")
+  if request.key == MUTE_CLUSTER_TAKEOVER:
+    return ("Mute the cluster takeover chime and message after the next startup?" if request.value == "On" else
+            "Restore the cluster takeover chime and message after the next startup?")
   if request.key == "GMPedalLongitudinal":
     return (f"{verb} Pedal Speed Control after the next startup? " +
             "A compatible connected interceptor must be detected before StarPilot can control it.")
@@ -28,8 +34,12 @@ def confirmation_question(request):
     return f"{verb} Stop/Start OFF at the next startup? A bounded request runs once while stationary in Park or Neutral."
   if request.key == "SubaruSNG":
     return f"{verb} Subaru stop-and-go assistance after the next startup? Factory ACC retains speed control."
+  if request.key == "RedneckCruise":
+    return f"{verb} Redneck Cruise after the next startup? Factory cruise keeps control of the pedals."
   if request.key == "SubaruRedneckCruise":
     return f"{verb} software cruise after the next startup? Stock ACC keeps pedal control."
+  if request.key == "ToyotaEnhancedBsm":
+    return f"{verb} Enhanced Blind Spot Monitoring after the next startup?"
   if request.key == "SNGHack":
     return f"{verb} Toyota stop-and-go assistance after the next startup?"
   if request.key == "VoltSNG":
@@ -44,8 +54,9 @@ def confirmation_question(request):
     return f"{verb} compensation for road grade? This refreshes during the drive."
   if request.key == "TeslaCoopSteering":
     return f"{verb} Tesla cooperative steering after the next startup? Light steering input adjusts the assisted steering angle within its limits."
-  if request.key == "TeslaAOLScreenTap":
-    return f"{verb} three-finger screen taps for Always On Lateral after the next startup? Cruise control stays independent."
   if request.key == "TeslaAOLDisengageOnBrake":
     return f"{verb} disarming Always On Lateral with the brake after the next startup? This applies with either Tesla harness."
+  if request.key == "TeslaSpeedSync":
+    return (f"{verb} Comma can set speed on Tesla dashboard? While it is on, StarPilot keeps its own set speed and scrolls the " +
+            "Tesla's set speed to match it.")
   raise ValueError("Unsupported vehicle preference")

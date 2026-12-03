@@ -64,6 +64,8 @@ VIDEO_FOCUS_REQUEST = 0x8007
 VIDEO_FOCUS_INDICATION = 0x8008
 VIDEO_UI_CONFIG_REQUEST = 0x8009
 VIDEO_UI_CONFIG_REPLY = 0x800A
+TEST_ACKS_LOGGED = 100
+TEST_FRAMES_LOGGED = 20
 
 # Input channel message ids.
 INPUT_EVENT = 0x8001
@@ -100,10 +102,13 @@ CODEC_NAMES = {3: "H.264", 5: "VP9", 6: "AV1", 7: "H.265"}
 # kind and then every hundredth, so a head unit repeating one cannot flood the session log.
 IGNORED_LOG_FIRST = 5
 IGNORED_LOG_EVERY = 100
+INPUT_LOG_FIRST = 20
+INPUT_LOG_EVERY = 100
 FRAME_RATES = {1: 60, 2: 30}
 # Software H.264 on the comma is the constraint: prefer 720p, then 480p. 1080p
 # is accepted only when nothing smaller is offered.
 RESOLUTION_PREFERENCE = (2, 1, 3, 6)
+TALL_HEVC_RESOLUTION, TALL_HEVC_SIZE = 7, (1080, 1920)  # only with the owner's H.265 at 1080x1920 setting
 
 # A real phone pings periodically; answering pings is mandatory, sending them
 # is harmless and keeps impatient receivers from declaring the link idle.
@@ -239,6 +244,19 @@ def describe_video_config(config: dict, display_type: int | None = None) -> str:
   return text
 
 
+def ui_config_insets(fields: dict) -> dict:
+  """The margins a head unit asks for in a UI config request: {top, bottom, left, right} in video pixels, or {}."""
+  try:
+    config = parse_fields(one(fields, 1, b""))
+    insets = parse_fields(one(config, 1, b""))
+  except (TypeError, ValueError):
+    return {}
+  if not insets:
+    return {}
+  return {name: int(one(insets, number, 0)) for number, name in ((1, "top"), (2, "bottom"), (3, "left"), (4, "right"))
+          if isinstance(one(insets, number, 0), int)}
+
+
 def describe_video_configs(channels: list[dict]) -> str:
   """What the head unit offered, for an error a person can act on."""
   offered = [describe_video_config(config, channel.get("display_type"))
@@ -246,7 +264,7 @@ def describe_video_configs(channels: list[dict]) -> str:
   return ", ".join(offered) or "no video"
 
 
-def choose_video_mode(channels: list[dict], allow_hevc: bool = False) -> VideoMode:
+def choose_video_mode(channels: list[dict], allow_hevc: bool = False, tall_hevc: bool = False) -> VideoMode:
   """Pick a negotiated H.264 mode the software encoder can sustain.
 
   H.265 is considered only when the owner allows it and the car offered no usable H.264 mode, so a car that works on
@@ -259,9 +277,10 @@ def choose_video_mode(channels: list[dict], allow_hevc: bool = False) -> VideoMo
     for index, config in enumerate(channel.get("video_configs", [])):
       resolution = one(config, 1)
       codec = one(config, 10, CODEC_H264_BP)
-      if resolution not in RESOLUTIONS or codec not in (CODEC_H264_BP, CODEC_H265):
+      tall = tall_hevc and resolution == TALL_HEVC_RESOLUTION and codec == CODEC_H265
+      if (resolution not in RESOLUTIONS and not tall) or codec not in (CODEC_H264_BP, CODEC_H265):
         continue
-      width, height = RESOLUTIONS[resolution]
+      width, height = TALL_HEVC_SIZE if tall else RESOLUTIONS[resolution]
       margin_width, margin_height = int(one(config, 3, 0) or 0), int(one(config, 4, 0) or 0)
       if not (0 <= margin_width < width and 0 <= margin_height < height):
         continue
@@ -280,7 +299,8 @@ def choose_video_mode(channels: list[dict], allow_hevc: bool = False) -> VideoMo
             left, top = left_edge, top_edge
       mode = VideoMode(int(channel["id"]), index, width, height, fps, margin_width, margin_height, left, top,
                        int(one(config, 5, 0) or 0), codec)
-      (candidates if codec == CODEC_H264_BP else hevc_candidates).append((RESOLUTION_PREFERENCE.index(resolution), fps != 30, index, mode))
+      rank = -1 if tall else RESOLUTION_PREFERENCE.index(resolution)
+      (candidates if codec == CODEC_H264_BP else hevc_candidates).append((rank, fps != 30, index, mode))
   if not candidates and allow_hevc:
     candidates = hevc_candidates
   if not candidates:
@@ -298,12 +318,15 @@ class Session:
   DISCOVERY_TIMEOUT = 60.0
 
   def __init__(self, peer, cert: str, key: str, log: Callable[..., None] | None = None, ca: str | None = None, *,
-               receive_timeout: float = 3.0, send_timeout: float = 3.0, handshake_timeout: float = 15.0):
+               receive_timeout: float = 3.0, send_timeout: float = 3.0, handshake_timeout: float = 15.0,
+               version_wait: float | None = None):
     self.peer = peer
     self._log = log
     self.receive_timeout = self._timeout(receive_timeout)
     self.send_timeout = self._timeout(send_timeout)
     self.handshake_timeout = self._timeout(handshake_timeout)
+    # Relaying adapters ping until the car starts its own session
+    self.version_wait = max(self.handshake_timeout, self._timeout(version_wait)) if version_wait is not None else self.handshake_timeout
     self.authenticated = False
     self.head_unit_subject: str = ""
     self.incoming = ssl.MemoryBIO()
@@ -466,14 +489,15 @@ class Session:
   def authenticate(self) -> None:
     # Some wireless adapters send a control keepalive before their version request.
     # A pong keeps the transport alive; version, TLS and certificate checks remain mandatory.
-    deadline = time.monotonic() + self.handshake_timeout
+    started = time.monotonic()
+    deadline = started + self.version_wait
     pings = 0
     while True:
       channel, kind, data = self.receive(deadline=deadline)
       if channel != 0 or kind != MSG_PING_REQUEST:
         break
       pings += 1
-      if pings > 8 or len(data) > 64:
+      if pings > 8 + 3 * (time.monotonic() - started) or len(data) > 64:
         raise ValueError('Excessive pre-version Android Auto keepalive')
       fields = parse_fields(data)
       timestamps = fields.get(1, [])
@@ -689,6 +713,12 @@ class ProjectionSession(Session):
   # HeadunitPad acknowledges every fragment (codec config included) rather than every frame.
   fragment_acks = False
 
+  # Owner toggle or head-unit fix, any codec: for cars that show video but never acknowledge it.
+  unacked_video = False
+  UNACKED_SILENCE_TIMEOUT = 5.0
+  unacked_started_at: float | None = None  # when the first frame of an unacknowledged stream was sent
+  unacked_ack_seen = False
+
   def __init__(self, *args, **kwargs):
     super().__init__(*args, **kwargs)
     self.frame_fragments: deque[int] = deque()
@@ -716,6 +746,10 @@ class ProjectionSession(Session):
     self.max_window = self.MAX_WINDOW  # raised by the supervisor for adapters that need the car's full window
     self.allow_hevc = False  # the owner's Allow H.265 video setting; used only when the car offers no H.264 mode
     self.hevc_keyframe_logged = False
+    self.tall_hevc = False  # the owner's H.265 at 1080x1920 setting: prefer that mode when the car offers it
+    self.keyframe_test = False  # the owner's keyframe-only video test: keyframe-only video and extra logging, H.265 sessions only
+    self.test_acks_logged = 0
+    self.test_frames_logged = 0
     self.phone_services = False  # open the car-data and Bluetooth channels like a phone (adapter profile)
     self.phone_frames = False  # send picture NAL units only (adapter profile)
     self.phone_address = ""  # this comma's Bluetooth address, for the pairing request
@@ -727,12 +761,18 @@ class ProjectionSession(Session):
     self.head_unit_info: dict = {}
     self.on_discovered: Callable[[dict], tuple[str, ...]] | None = None  # set by the supervisor: the car-specific actions to run
     self.fix_actions: tuple[str, ...] = ()
+    # set by the supervisor with the wired hands-free toggle: connects to the car's address, returns this comma's address or ""
+    self.connect_handsfree: Callable[[str], str] | None = None
     self.focus_requested_at: float | None = None
     self.focus_granted_at: float | None = None
+    self.focus_changed_at: float | None = None
+    self.last_ui_config = b""
     self.nav = None  # NavStatus, attached by the supervisor when the head unit offers turn-by-turn
     self.audio = None  # MediaAudio, attached by the supervisor when Spotify plays through Android Auto
     self.input_events = 0
     self.touch: TouchMapper | None = None
+    self.touch_units: dict[str, str] = {}  # touch geometry -> saved "pixels" or "touchscreen"
+    self.on_touch_units: Callable[[str, str], None] | None = None
     self.touch_events: deque[TouchEvent] = deque(maxlen=128)
     self.keys = KeyTracker()
     self.media_control: Callable[[str], None] | None = None  # non-blocking; set by the supervisor
@@ -744,7 +784,7 @@ class ProjectionSession(Session):
 
   def start(self, device_name: str, device_brand: str) -> VideoMode:
     self.channels = self.discover(device_name, device_brand)
-    self.mode = choose_video_mode(self.channels, self.allow_hevc)
+    self.mode = choose_video_mode(self.channels, self.allow_hevc, self.tall_hevc)
     if self.on_discovered is not None:
       try:
         self.fix_actions = tuple(self.on_discovered(self.head_unit_info) or ())
@@ -753,7 +793,10 @@ class ProjectionSession(Session):
         self.event("fix_selection_failed", error=str(error)[:120])
     self.open_video()
     self.open_input()
-    if self.phone_services:
+    if self.connect_handsfree is not None:
+      self._open_sensors()
+      self.link_handsfree()
+    elif self.phone_services:
       self.open_phone_services()
     if self.fix_actions:
       self.run_fix_actions()
@@ -782,6 +825,9 @@ class ProjectionSession(Session):
     """Open the touch/key channel so input is acknowledged; failures are not fatal."""
     inputs = [ch for ch in self.channels if ch.get("input")]
     channel = next((ch for ch in inputs if ch.get("display_id") in (None, 0)), inputs[0] if inputs else None)
+    self.event("input_channels", channels=[{"channel": ch["id"], "display_id": ch.get("display_id"),
+                                           "config": str(ch.get("input_config") or InputConfig())} for ch in inputs],
+               selected=channel["id"] if channel is not None else None)
     if channel is None:
       return
     try:
@@ -796,10 +842,21 @@ class ProjectionSession(Session):
       if self.mode is not None:
         self.touch = TouchMapper(config, self.mode.width, self.mode.height, self.mode.margin_width, self.mode.margin_height,
                                  content_left=self.mode.content_left, content_top=self.mode.content_top)
+        if self.touch.content_space:
+          saved = self.touch_units.get(self.touch.key)
+          self.touch.content_pixels = saved != "touchscreen"
+          self.touch.calibrating = saved is None
       self.event("input_opened", channel=channel["id"], keycodes=list(config.keycodes),
-                 touch=f"{config.touch_width}x{config.touch_height}")
+                 touch=f"{config.touch_width}x{config.touch_height}", display_id=channel.get("display_id"),
+                 mapping={"touch_width": self.touch.touch_width, "touch_height": self.touch.touch_height,
+                          "video_width": self.touch.video_width, "video_height": self.touch.video_height,
+                          "content_left": self.touch.left, "content_top": self.touch.top,
+                          "content_width": self.touch.content_width, "content_height": self.touch.content_height,
+                          "content_space": self.touch.content_space,
+                          "content_pixels": self.touch.content_pixels, "key": self.touch.key,
+                          "touch_setup": self.touch.calibrating} if self.touch is not None else None)
     except (TimeoutError, ValueError) as error:
-      self.event("input_unavailable", error=str(error))
+      self.event("input_unavailable", channel=channel["id"], error=str(error))
 
   def _open_optional(self, channel: dict, name: str) -> bool:
     try:
@@ -867,12 +924,28 @@ class ProjectionSession(Session):
         if self.vendor_channel is None:
           self.vendor_channel = self._open_service(VENDOR_SERVICE, "vendor")
         done = self.vendor_channel is not None
+      elif action == "unacked_video":
+        self.unacked_video = done = True
       elif action == "request_bt_pairing":
         if self.bluetooth_channel is not None and self.phone_address:
           bluetooth = next((ch for ch in self.channels if ch.get("id") == self.bluetooth_channel), {})
           self._send_pairing_request((bluetooth.get("bluetooth") or {}).get("pairing_methods") or [])
           done = True
       self.event("fix_action", action=action, done=done)
+
+  def link_handsfree(self) -> bool:
+    """Connect hands-free to the address the car reports, then send the pairing request, as a wired phone does."""
+    if self.connect_handsfree is None or not (self.bluetooth_channel is not None or self._open_bluetooth(pair=False)):
+      return False
+    car_bt = next((ch for ch in self.channels if ch.get("id") == self.bluetooth_channel), {}).get("bluetooth") or {}
+    car_address = car_bt.get("car_address", "")
+    linked = self.connect_handsfree(car_address) if car_address else ""
+    sent = bool(linked)
+    if sent:
+      self.phone_address = linked
+      self._send_pairing_request(car_bt.get("pairing_methods") or [])
+    self.event("handsfree_link", has_car_address=bool(car_address), pairing_request_sent=sent)
+    return sent
 
   def request_projection(self) -> None:
     """Ask for display focus; the Mazda donor needed this, DHU grants it unsolicited."""
@@ -940,29 +1013,59 @@ class ProjectionSession(Session):
         self._handle_focus(one(fields, 1), one(fields, 2, 0))
       elif kind == AV_MEDIA_ACK:
         self._handle_ack(one(fields, 1), int(one(fields, 2, 0) or 0))
-      elif kind == VIDEO_UI_CONFIG_REQUEST and mode.codec == CODEC_H265:
-        self.send(channel, VIDEO_UI_CONFIG_REPLY, data)
-        self.event("ui_config_replied", channel=channel, bytes=len(data))
+        if self.keyframe_test_active() and self.test_acks_logged < TEST_ACKS_LOGGED:
+          self.test_acks_logged += 1
+          self.event("video_ack", session=one(fields, 1), count=int(one(fields, 2, 0) or 0), pending=len(self.pending))
+      elif kind == VIDEO_UI_CONFIG_REQUEST:
+        if data != self.last_ui_config:
+          self.last_ui_config = data
+          self.event("ui_config_request", channel=channel, insets=ui_config_insets(fields), message=describe(data),
+                     replied=mode.codec == CODEC_H265)
+        if mode.codec == CODEC_H265:
+          self.send(channel, VIDEO_UI_CONFIG_REPLY, data)
+          self.event("ui_config_replied", channel=channel, bytes=len(data))
       else:
         self.ignored("video_ignored", channel, kind, data)
     elif channel == self.input_channel:
       if kind == INPUT_EVENT:
         self.input_events += 1
+        mapped = []
+        disposition = "no_mapper" if self.touch is None else "unfocused" if not self.focused else "no_touch_event"
         if self.touch is not None and self.focused:
           try:
-            self.touch_events.extend(self.touch.decode(data))
+            switched, calibrating = self.touch.units_switched, self.touch.calibrating
+            mapped = self.touch.decode(data)
+            units = "touchscreen" if self.touch.units_switched and not switched else \
+              self.touch.calibrated if calibrating and not self.touch.calibrating else None
+            if units is not None:
+              self.event("touch_units_switched" if switched != self.touch.units_switched else "touch_setup_done",
+                         channel=channel, units=units, key=self.touch.key)
+              if self.on_touch_units is not None:
+                self.on_touch_units(self.touch.key, units)
+              if calibrating:
+                mapped = [TouchEvent("setup", 0.0, 1.0)]  # setup done: show the confirmation
+            self.touch_events.extend(mapped)
+            if mapped:
+              disposition = "queued"
+            elif calibrating:
+              disposition = "touch_setup"
           except ValueError as error:
-            self.event("input_invalid", error=str(error))
+            disposition = "invalid"
+            self.event("input_invalid", channel=channel, kind=kind, error=str(error))
+        if self.input_events <= INPUT_LOG_FIRST or self.input_events % INPUT_LOG_EVERY == 0:
+          self.event("input_event", channel=channel, kind=kind, count=self.input_events, bytes=len(data),
+                     focused=self.focused, disposition=disposition, message=describe(data),
+                     mapped=[{"kind": event.kind, "x": round(event.x, 5), "y": round(event.y, 5)} for event in mapped])
         # The driver may be on the car's own screen while Android Auto plays the music.
         try:
           for action in self.keys.decode(data):
-            self.event("media_key", action=action)
+            self.event("media_key", channel=channel, action=action)
             if self.media_control is not None:
               self.media_control(action)
         except ValueError as error:
-          self.event("input_invalid", error=str(error))
+          self.event("input_invalid", channel=channel, kind=kind, error=str(error))
       elif kind == INPUT_BINDING_RESPONSE:
-        self.event("input_bound", status=signed(one(fields, 1, 0)))
+        self.event("input_bound", channel=channel, status=signed(one(fields, 1, 0)))
       else:
         self.ignored("input_ignored", channel, kind, data)
     elif channel is not None and channel == self.sensor_channel:
@@ -995,7 +1098,11 @@ class ProjectionSession(Session):
       self.focus_granted_at = time.monotonic()
       if self.focus_requested_at is not None:
         wait = {"wait_s": round(self.focus_granted_at - self.focus_requested_at, 2)}
-    self.event("video_focus", focus=focus, unsolicited=unsolicited, focused=self.focused, **wait)
+    now = time.monotonic()
+    since = {"since_last_s": round(now - self.focus_changed_at, 1)} if self.focus_changed_at is not None else {}
+    self.focus_changed_at = now
+    self.event("video_focus", focus=focus, unsolicited=unsolicited, focused=self.focused, was_focused=was_focused,
+               frames_sent=self.frames_sent, frames_acked=self.acked, **since, **wait)
     if was_focused and not self.focused and self.grace_frame is not None:
       self.grace_focus_lost = True  # the car gave up on the stalled video: reconnect rather than wait unfocused
     if was_focused and not self.focused and self.touch is not None:
@@ -1021,6 +1128,12 @@ class ProjectionSession(Session):
 
   def _handle_ack(self, sid, count: int) -> None:
     if sid in self.retired_sessions:
+      return
+    if self.unacked_video:
+      self.acked += count
+      if not self.unacked_ack_seen:
+        self.unacked_ack_seen = True
+        self.event("unexpected_video_ack", session=sid, count=count, frames_sent=self.frames_sent)
       return
     if self.fragment_acks:
       if sid != self.session_id:
@@ -1074,6 +1187,8 @@ class ProjectionSession(Session):
   # Altering this can degrade video smoothness or introduce lag on Android Auto.
   # Do not change it autonomously; require an explicit user request specifically for this video optimization.
   def can_send(self) -> bool:
+    if self.unacked_video:
+      return self.focused
     return self.focused and self.unacked < self.window
 
   def _ack_overdue(self, now: float) -> bool:
@@ -1094,16 +1209,43 @@ class ProjectionSession(Session):
         now = time.monotonic()
       if self._ack_overdue(now):
         self._wait_out_radio_change(now)
+    if self.unacked_video:
+      now = self._check_unacked_video(now, measured)
     # Only a receiver known to answer pings can be declared dead by silence; for
     # others a lost link surfaces as a socket error or a dropped Wi-Fi lease.
     if self.ping_responses and now - self.last_rx > 15.0:
       raise TimeoutError("Head unit stopped answering for 15 s")
+
+  def _unacked_silent(self, now: float) -> bool:
+    started = self.unacked_started_at
+    return bool(self.focused and started is not None and now - max(self.last_rx, started) > self.UNACKED_SILENCE_TIMEOUT)
+
+  def _check_unacked_video(self, now: float, measured: bool) -> float:
+    """Without ACKs a car that still talks is still there: give up on silence, and count video as shown once it has stayed."""
+    if self._unacked_silent(now):
+      deadline = time.monotonic() + self.ACK_DRAIN_SECONDS
+      while time.monotonic() < deadline and self.pump(0.0):
+        pass
+      if measured:
+        now = time.monotonic()
+      if self._unacked_silent(now):
+        raise TimeoutError(f"Head unit stopped answering for {self.UNACKED_SILENCE_TIMEOUT:.1f} s while projecting without video acknowledgments")
+    started = self.unacked_started_at
+    if (not self.video_confirmed and self.focused and started is not None and now - started > self.ACK_TIMEOUT and
+        self.last_rx > started):
+      self.video_confirmed = True
+      self.video_confirmed_at = started
+      self.event("video_acknowledged", session=self.session_id, ack_ms=None, unacked=True, frames_sent=self.frames_sent)
+    return now
 
   def _wait_out_radio_change(self, now: float) -> None:
     """The oldest frame is past ACK_TIMEOUT: give up, unless the comma's other Wi-Fi just changed networks."""
     oldest = self.pending[0]
     if self.grace_frame != oldest:
       if not self.radio_change():
+        if not self.acked and not self.video_confirmed:
+          self.event("video_never_acknowledged", frames_sent=self.frames_sent,
+                     last_rx_ms=round((time.monotonic() - self.last_rx) * 1000))
         raise TimeoutError(f"Video acknowledgement older than {self.ACK_TIMEOUT:.1f} s")
       self.grace_frame = oldest
       self.event("ack_grace", after_ms=round((now - oldest) * 1000))
@@ -1131,12 +1273,23 @@ class ProjectionSession(Session):
     if self.phone_frames:
       data = (wire_frame_hevc if self.mode.codec == CODEC_H265 else wire_frame)(data, drop_config=bool(config))
     fragments += self.send(self.mode.channel, AV_MEDIA_WITH_TIMESTAMP, struct.pack(">Q", timestamp_us) + data)
-    if self.fragment_acks:
-      self.frame_fragments.append(fragments)
     self.needs_keyframe = False
-    self.pending.append(time.monotonic())
-    self.unacked += 1
+    if self.unacked_video:
+      if self.unacked_started_at is None:
+        self.unacked_started_at = time.monotonic()
+    else:
+      if self.fragment_acks:
+        self.frame_fragments.append(fragments)
+      self.pending.append(time.monotonic())
+      self.unacked += 1
     self.frames_sent += 1
+    if self.keyframe_test_active() and self.test_frames_logged < TEST_FRAMES_LOGGED:
+      self.test_frames_logged += 1
+      self.event("video_frame_sent", frame=self.frames_sent, keyframe=keyframe, config_bytes=len(config), bytes=len(data),
+                 timestamp_us=timestamp_us, nal_types=hevc_keyframe_summary(data)["nal_types"], pending=len(self.pending))
+
+  def keyframe_test_active(self) -> bool:
+    return self.keyframe_test and self.mode is not None and self.mode.codec == CODEC_H265
 
   def shutdown(self, timeout: float = 2.0) -> None:
     self.send(0, MSG_SHUTDOWN_REQUEST, field(1, SHUTDOWN_REASON_USER_SELECTION))
@@ -1161,4 +1314,4 @@ class ProjectionSession(Session):
     return {"frames_sent": self.frames_sent, "frames_acked": self.acked, "pending": self.unacked,
             "focus_epoch": self.focus_epoch, "focused": self.focused, "max_ack_ms": round(self.max_ack_seconds * 1000),
             "input_events": self.input_events, "touch": self.touch is not None,
-            "sensor_events": sum(self.sensor_events.values())}
+            "sensor_events": sum(self.sensor_events.values()), **({"unacked_video": True} if self.unacked_video else {})}

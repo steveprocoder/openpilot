@@ -1,9 +1,9 @@
 from opendbc.car import structs
 from opendbc.car.mazda.values import CAR, MazdaSafetyFlags
 
-# Stock GEN1 AOL. These two platforms have verified MAIN/LKAS sources and keep
-# the original admission and behaviour unchanged.
-CARS = frozenset((CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021))
+# Stock GEN1 AOL. These platforms have verified MAIN/LKAS sources and keep
+# the original admission and behaviour unchanged (legacy CX-5 added upstream in 7.0.3).
+CARS = frozenset((CAR.MAZDA_CX5, CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021))
 
 # GEN2 AOL. A dedicated profile, not a broadened version of the GEN1 predicate:
 # GEN2 has no 0x21C/0x241/0x243 sources, so it must not reuse the GEN1 signal

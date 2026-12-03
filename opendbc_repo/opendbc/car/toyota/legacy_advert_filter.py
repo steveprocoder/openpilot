@@ -3,7 +3,7 @@
 from opendbc.can import CANParser
 from opendbc.car import structs
 from opendbc.car.toyota import legacy_sdsu, rav4h_filter
-from opendbc.car.toyota.values import CAR, ToyotaFlags
+from opendbc.car.toyota.values import CAR, MIN_ACC_SPEED, ToyotaFlags
 from opendbc.car.toyota.toyotacan import toyota_checksum
 
 PROFILES = dict.fromkeys(rav4h_filter.EPS5_SDSU_CARS, (0x9449, 0x9649))
@@ -47,12 +47,14 @@ def apply(cp):
 
 
 def configured(cp):
+  if cp is None or not cp.flags & int(ToyotaFlags.RADAR_CAN_FILTER):
+    return False
   from opendbc.car.toyota.pedal_composite import parent_cp
   cp = parent_cp(cp)
-  if cp is not None and cp.carFingerprint == CAR.TOYOTA_MATRIX_RETROFIT:
+  if cp.carFingerprint == CAR.TOYOTA_MATRIX_RETROFIT:
     from opendbc.car.toyota import matrix_filter
     return matrix_filter.configured(cp, length=4)
-  if (cp is None or cp.brand != 'toyota' or cp.carFingerprint not in PROFILES or cp.notCar or cp.passive or cp.dashcamOnly or
+  if (cp.brand != 'toyota' or cp.carFingerprint not in PROFILES or cp.notCar or cp.passive or cp.dashcamOnly or
       cp.secOcRequired or not cp.pcmCruise or len(cp.safetyConfigs) != 1 or
       cp.steerControlType != structs.CarParams.SteerControlType.torque):
     return False
@@ -78,6 +80,8 @@ def prepare_stock(cp):
   if not configured(cp):
     return False
   cp.openpilotLongitudinalControl = False
+  if cp.carFingerprint == CAR.TOYOTA_HIGHLANDER:
+    cp.minEnableSpeed = MIN_ACC_SPEED
   cp.safetyConfigs[0].safetyParam = PROFILES[cp.carFingerprint][1]
   cp.autoResumeSng = False
   return True

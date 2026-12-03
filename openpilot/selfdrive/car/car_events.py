@@ -4,6 +4,7 @@ from opendbc.car import DT_CTRL, structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.interfaces import MAX_CTRL_SPEED
 from opendbc.car.toyota.values import ToyotaFlags
+from opendbc.car.toyota.pedal import supports_standstill_resume
 
 from openpilot.selfdrive.selfdrived.events import Events
 
@@ -22,6 +23,7 @@ class CarEvents:
   def __init__(self, CP: structs.CarParams):
     self.CP = CP
     self.event_rules = event_rules(CP)
+    self.toyota_pedal_resume = supports_standstill_resume(CP)
 
     from opendbc.car.gm.values import is_volt_cc_profile
     self.volt_cc_profile = CP.brand == "gm" and is_volt_cc_profile(CP)
@@ -29,6 +31,10 @@ class CarEvents:
     self.low_speed_alert = False
     self.no_steer_warning = False
     self.silent_steer_warning = True
+    self.leapmotor_cancel = None
+    if CP.brand == 'leapmotor':
+      from openpilot.starpilot.car.leapmotor.events import CarCancel
+      self.leapmotor_cancel = CarCancel()
 
     from opendbc.car.mazda.values import MazdaSafetyFlags
     mazda_ti2 = CP.brand == 'mazda' and bool(int(CP.flags) & int(MazdaSafetyFlags.GEN2 | MazdaSafetyFlags.GEN3))
@@ -93,7 +99,9 @@ class CarEvents:
       # TODO: when we check for unexpected disengagement, check gear not S1, S2, S3
       if self.CP.openpilotLongitudinalControl:
         # Only can leave standstill when planner wants to move
-        if (not self.CP.autoResumeSng and CS.standstill and CS.cruiseState.standstill and not CS.brakePressed and
+        pedal_resuming = (self.toyota_pedal_resume and CC.longActive and CC.cruiseControl.resume and CC.actuators.accel > 0 and
+                          CS.canValid and not CS.canTimeout and not CS.accFaulted and not CS.stockAeb and not CS.gasPressed)
+        if (not self.CP.autoResumeSng and not pedal_resuming and CS.standstill and CS.cruiseState.standstill and not CS.brakePressed and
             (CC.cruiseControl.resume or self.CP.flags & ToyotaFlags.HYBRID.value)):
           events.add(EventName.resumeRequired)
         if CS.vEgo < self.CP.minEnableSpeed:
@@ -131,6 +139,11 @@ class CarEvents:
       # TODO: this needs to be implemented generically in carState struct
       # if CC.eps_timer_soft_disable_alert:
       #   events.add(EventName.steerTimeLimit)
+
+    elif self.CP.brand == 'leapmotor':
+      if self.leapmotor_cancel is not None and self.leapmotor_cancel.update(CS, CS_prev):
+        from openpilot.starpilot.car.leapmotor.events import announce
+        announce(events)
 
     return events
 

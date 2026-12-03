@@ -150,12 +150,19 @@ DEFAULT_CONFIG = {
   "wifi_interface": "wlan0",
   "dedicated_wifi_interface": True,   # join the car on its own aa0 station so wlan0 stays on home Wi-Fi
   "allow_hevc": False,         # offer H.265 when the car offers no usable H.264 mode (Galaxy Developer > StarPort)
+  "tall_hevc": False,          # H.265 only: use the car's 1080x1920 mode when offered (Galaxy Developer > StarPort)
+  "unacked_video": False,      # any codec: send video without waiting for the car's acknowledgments (Galaxy Developer > StarPort)
+  "patient_tcp": False,        # wireless: keep retrying a refused projection connection for a minute (Galaxy Developer > StarPort)
+  "wired_handsfree": False,    # wired: connect hands-free and send the pairing request before asking for the screen (Galaxy Developer > StarPort)
+  "usb_phone": False,          # wired: present as an Android phone (MTP) until the car's accessory handshake (Galaxy Device & System > StarPort)
+  "keyframe_test": False,      # H.265 sessions only: every frame a keyframe, plus ack and frame logging (Galaxy Developer > StarPort)
   "device_name": "StarPilot",
   "version_status": 0,         # WifiVersionResponse status (0 = success) for receivers that negotiate a version
   "phone_class": True,         # while pairing/connecting, present as a phone: HFP gateway + smartphone Class of Device
   "auto_connect": True,        # start projection on its own when the chosen car is on (onroad, or it reaches the comma)
   "rfcomm_cache": {},          # car address -> Android Auto RFCOMM channel learned over SDP, to skip discovery next time
   "modern_reply_cache": {},    # car address -> True when its v4+ head unit only started after the phone-style version reply
+  "touch_units_cache": {},     # touch geometry -> "pixels" or "touchscreen": the units the car's touches arrive in
   "car_type": "",              # wireless setup shown in Galaxy: "builtin" or "adapter"; "" = work it out from the saved companion car
   "car_profile_override": "",  # "" = pick by fingerprint (a wireless adapter must choose); "default" = standard; otherwise a car_profiles id
   "car_fingerprint": {},       # what the chosen car's head unit reported last time, used to pick a profile before it connects
@@ -201,6 +208,12 @@ def load_config(path: Path | None = None) -> dict:
     config["usb_mode"] = "auto"
   config["bitrate_kbps"] = max(1000, min(12000, int(config["bitrate_kbps"])))
   config["allow_hevc"] = config["allow_hevc"] is True
+  config["keyframe_test"] = config["keyframe_test"] is True
+  config["tall_hevc"] = config["tall_hevc"] is True
+  config["unacked_video"] = config["unacked_video"] is True
+  config["patient_tcp"] = config["patient_tcp"] is True
+  config["wired_handsfree"] = config["wired_handsfree"] is True
+  config["usb_phone"] = config["usb_phone"] is True
   config["head_unit_experiments"] = config["head_unit_experiments"] is True
   config["head_unit_experiment_rules"] = sorted({str(rule)[:64] for rule in config["head_unit_experiment_rules"]
                                                  if isinstance(rule, str)})[:16]
@@ -211,6 +224,8 @@ def load_config(path: Path | None = None) -> dict:
                             if type(channel) is int and 1 <= channel <= 30}
   config["modern_reply_cache"] = {str(address).upper(): True for address, modern in config["modern_reply_cache"].items()
                                   if modern is True}
+  config["touch_units_cache"] = {str(key)[:64]: units for key, units in config["touch_units_cache"].items()
+                                 if units in ("pixels", "touchscreen")}
   return config
 
 

@@ -1,4 +1,5 @@
-#pragma once
+#ifndef BOARD_DRIVERS_FDCAN_H
+#define BOARD_DRIVERS_FDCAN_H
 
 #include "board/drivers/drivers.h"
 
@@ -201,26 +202,42 @@ static void can_rx(uint8_t can_number) {
     can_set_checksum(&to_push);
 
     // forwarding
+    CANPacket_t to_send;
+    #ifdef ALLOW_DEBUG
+    bool replaced = false;
+    #endif
     #ifdef STM32H7
     mpu_safety_open();
     #endif
-    int bus_fwd_num = safety_fwd_packet_hook(&to_push);
+    #ifdef ALLOW_DEBUG
+    int bus_fwd_num;
+    if (safety_uses_forward_transform(&to_push)) {
+      bus_fwd_num = safety_fwd_output_hook(&to_push, &to_send, &replaced);
+    } else {
+      bus_fwd_num = safety_fwd_packet_hook(&to_push);
+    }
+    #else
+    const int bus_fwd_num = safety_fwd_packet_hook(&to_push);
+    #endif
     #ifdef STM32H7
     mpu_safety_close();
     #endif
     if (bus_fwd_num >= 0) {
-      CANPacket_t to_send;
-
-      to_send.fd = to_push.fd;
-      to_send.returned = 0U;
-      to_send.rejected = 0U;
-      to_send.extended = to_push.extended;
-      to_send.addr = to_push.addr;
-      to_send.bus = to_push.bus;
-      to_send.data_len_code = to_push.data_len_code;
-      (void)memcpy(to_send.data, to_push.data, dlc_to_len[to_push.data_len_code]);
+      #ifdef ALLOW_DEBUG
+      if (!replaced) {
+      #endif
+        to_send.fd = to_push.fd;
+        to_send.returned = 0U;
+        to_send.rejected = 0U;
+        to_send.extended = to_push.extended;
+        to_send.addr = to_push.addr;
+        to_send.bus = to_push.bus;
+        to_send.data_len_code = to_push.data_len_code;
+        (void)memcpy(to_send.data, to_push.data, dlc_to_len[to_push.data_len_code]);
+      #ifdef ALLOW_DEBUG
+      }
+      #endif
       can_set_checksum(&to_send);
-
       can_send(&to_send, bus_fwd_num, true);
       can_health[can_number].total_fwd_cnt += 1U;
     }
@@ -295,3 +312,5 @@ bool can_init(uint8_t can_number) {
   }
   return ret;
 }
+
+#endif  // BOARD_DRIVERS_FDCAN_H

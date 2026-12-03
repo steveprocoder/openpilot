@@ -41,7 +41,12 @@ class FakeBlueZ:
     return None
 
   def _devices(self, _objects):
-    return [dict(device, path='/org/bluez/hci0/dev_' + device['address'].replace(':', '_')) for device in self.devices]
+    devices = []
+    for device in self.devices:
+      address = device['address']
+      assert isinstance(address, str)
+      devices.append(dict(device, path='/org/bluez/hci0/dev_' + address.replace(':', '_')))
+    return devices
 
   def pair(self, address, path, session):
     self.operations.append(('pair', address))
@@ -152,6 +157,7 @@ class BluetoothOwnerTest(unittest.TestCase):
     with self.assertRaises(BluetoothRejected):
       self.owner.request('pairing_response', session=('wrong', b'generation'), prompt_id=prompt['id'], accepted=True)
     self.owner.request('pairing_response', session=identity, prompt_id=prompt['id'], accepted=True)
+    assert self.owner.pairing is not None
     self.assertTrue(self.owner.pairing.done.wait(1))
     self.assertTrue(FakeBlueZ.devices[-1]['paired'])
     FakeBlueZ.devices[-1]['paired'] = False
@@ -162,7 +168,9 @@ class BluetoothOwnerTest(unittest.TestCase):
     self.assertEqual(self.owner.snapshot(session=identity)['pairing']['state'], 'pairing')
     self.owner.session_valid = lambda _identity: False
     self.owner.snapshot(session=identity)
+    assert pairing is not None
     self.assertTrue(pairing.done.wait(1))
+    assert pairing is not None
     self.assertEqual(pairing.state, 'canceled')
     self.assertFalse(FakeBlueZ.devices[-1]['paired'])
 
@@ -431,17 +439,21 @@ class BluetoothOwnerTest(unittest.TestCase):
     self.assertEqual(FakeBlueZ.closed, 0)
     self.assertEqual(FakeBlueZ.operations, [('scan', None)])
     timer = self.owner.scan_timer
+    assert timer is not None
     self.assertTrue(timer.daemon)
     now[0] = 29.0
     self.owner.snapshot()
     self.assertEqual(FakeBlueZ.closed, 0)
     now[0] = 30.0
+    assert timer is not None
     timer.fire()
     self.assertEqual(FakeBlueZ.operations[-1], ('stop_scan', None))
     self.owner.request('scan')
     old_timer = self.owner.scan_timer
     self.owner.request('scan')
+    assert old_timer is not None
     self.assertTrue(old_timer.cancelled)
+    assert old_timer is not None
     old_timer.fire()
     self.assertEqual(FakeBlueZ.operations[-1], ('scan', None))
     self.owner.close()
@@ -453,6 +465,7 @@ class BluetoothOwnerTest(unittest.TestCase):
     self.owner.snapshot()
     self.assertEqual(FakeBlueZ.operations[-1], ('scan', None))
     now[0] += self.owner.SCAN_SECONDS
+    assert self.owner.scan_timer is not None
     self.owner.scan_timer.fire()
     self.assertEqual(FakeBlueZ.operations[-1], ('stop_scan', None))
 
@@ -543,6 +556,7 @@ class BluetoothOwnerTest(unittest.TestCase):
     with self.assertRaises(BluetoothRejected):
       self.owner.request('pairing_response', session=identity, prompt_id='0' * 32, accepted=True)
     self.owner.request('pairing_response', session=identity, prompt_id=prompt['id'], accepted=True)
+    assert self.owner.pairing is not None
     self.assertTrue(self.owner.pairing.done.wait(1))
     result = self.owner.snapshot(session=identity)
     self.assertEqual(result['pairing']['state'], 'paired')
@@ -556,6 +570,7 @@ class BluetoothOwnerTest(unittest.TestCase):
     self.owner.cancel_session(('other', b'generation'))
     self.assertEqual(self.owner.snapshot(session=identity)['pairing']['state'], 'pairing')
     self.owner.cancel_session(identity)
+    assert self.owner.pairing is not None
     self.assertTrue(self.owner.pairing.done.wait(1))
     self.assertEqual(self.owner.snapshot(session=identity)['pairing']['state'], 'canceled')
     self.assertFalse(FakeBlueZ.devices[-1]['paired'])
@@ -563,7 +578,9 @@ class BluetoothOwnerTest(unittest.TestCase):
       self.owner.request('pair', address='11:22:33:44:55:66', session=identity)
     self.owner.session_valid = lambda _identity: False
     self.owner.snapshot(session=identity)
+    assert self.owner.pairing is not None
     self.assertTrue(self.owner.pairing.done.wait(1))
+    assert self.owner.pairing is not None
     self.assertEqual(self.owner.pairing.state, 'canceled')
 
   def test_radio_loss_cancels_pending_pair_even_without_followup_action(self):
@@ -574,7 +591,9 @@ class BluetoothOwnerTest(unittest.TestCase):
     pairing = self.owner.pairing
     self.helper.unlink()
     self.assertEqual(self.owner.snapshot(session=identity)['errorCode'], 'radio_unavailable')
+    assert pairing is not None
     self.assertTrue(pairing.done.wait(1))
+    assert pairing is not None
     self.assertEqual(pairing.state, 'canceled')
     self.assertFalse(FakeBlueZ.devices[-1]['paired'])
 
@@ -587,7 +606,9 @@ class BluetoothOwnerTest(unittest.TestCase):
     self.owner.request('pair', address='11:22:33:44:55:66', session=identity)
     pairing = self.owner.pairing
     valid[0] = False
+    assert pairing is not None
     self.assertTrue(pairing.done.wait(1))
+    assert pairing is not None
     self.assertEqual(pairing.state, 'canceled')
     self.assertFalse(FakeBlueZ.devices[-1]['paired'])
 
@@ -600,7 +621,9 @@ class BluetoothOwnerTest(unittest.TestCase):
     self.owner.request('pair', address='11:22:33:44:55:66', session=identity)
     pairing = self.owner.pairing
     now[0] = 71.0
+    assert pairing is not None
     self.assertTrue(pairing.done.wait(1))
+    assert pairing is not None
     self.assertEqual(pairing.state, 'canceled')
     self.assertFalse(FakeBlueZ.devices[-1]['paired'])
 
@@ -787,6 +810,82 @@ class BluetoothOwnerTest(unittest.TestCase):
     bluez.operation('forget', 'AA:BB:CC:DD:EE:FF')
     self.assertIn(('/org/bluez/hci0', 'org.bluez.Adapter1', 'RemoveDevice', 'o',
                    ('/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF',)), calls)
+
+  def test_bluez_replaces_default_adapter_name_with_hostname(self):
+    bluez = BlueZ.__new__(BlueZ)
+    calls = []
+    adapter = {'Powered': ('b', True), 'Alias': ('s', 'BlueZ 5.72')}
+    objects = {'/org/bluez/hci0': {'org.bluez.Adapter1': adapter}}
+
+    def call(path, interface, member, signature=None, body: tuple = ()):
+      calls.append((path, interface, member, signature, body))
+      if member == 'Set':
+        adapter['Alias'] = body[2]
+      return (objects,) if member == 'GetManagedObjects' else ()
+
+    self.enterContext(patch.object(bluez, '_call', call))
+    self.enterContext(patch('openpilot.starpilot.bluetooth.owner.socket.gethostname', return_value='comma-5eb343c'))
+    rename = ('/org/bluez/hci0', 'org.freedesktop.DBus.Properties', 'Set', 'ssv',
+              ('org.bluez.Adapter1', 'Alias', ('s', 'comma-5eb343c')))
+    self.assertEqual(bluez.snapshot()['adapterName'], 'comma-5eb343c')
+    self.assertEqual(calls.count(rename), 1)
+    self.assertEqual(bluez.snapshot()['adapterName'], 'comma-5eb343c')
+    self.assertEqual(calls.count(rename), 1)
+
+    adapter['Alias'] = ('s', 'BlueZ 5.72')
+    router = Mock()
+    router.send_and_get_reply.return_value.header.message_type = MessageType.method_return
+    bluez.router = router
+    bluez.set_pairing_visibility('/org/bluez/hci0', pairable=True, discoverable=True)
+    self.assertEqual(calls.count(rename), 2)
+    bluez.set_pairing_visibility('/org/bluez/hci0', pairable=False, discoverable=False)
+    self.assertEqual(calls.count(rename), 2)
+
+  def test_bluez_keeps_custom_adapter_name_and_reports_rename_failure(self):
+    bluez = BlueZ.__new__(BlueZ)
+    calls = []
+    objects = {'/org/bluez/hci0': {'org.bluez.Adapter1': {'Alias': ('s', 'My comma')}}}
+
+    def call(path, interface, member, signature=None, body=()):
+      calls.append(member)
+      if member == 'Set':
+        raise BluetoothRejected('org.bluez.Error.Failed')
+      return (objects,) if member == 'GetManagedObjects' else ()
+
+    self.enterContext(patch.object(bluez, '_call', call))
+    self.enterContext(patch('openpilot.starpilot.bluetooth.owner.socket.gethostname', return_value='comma-5eb343c'))
+    self.assertEqual(bluez.snapshot()['adapterName'], 'My comma')
+    self.assertNotIn('Set', calls)
+    objects['/org/bluez/hci0']['org.bluez.Adapter1']['Alias'] = ('s', 'BlueZ 5.72')
+    with self.assertRaises(BluetoothRejected):
+      bluez.snapshot()
+    self.assertIn('Set', calls)
+
+
+  def test_connect_to_silent_device_reports_unreachable_not_changed(self):
+    bluez = BlueZ.__new__(BlueZ)
+    objects = {
+      '/org/bluez/hci0': {'org.bluez.Adapter1': {'Powered': ('b', True)}},
+      '/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF': {'org.bluez.Device1': {'Address': ('s', 'AA:BB:CC:DD:EE:FF'), 'Paired': ('b', True)}},
+    }
+    failure = []
+
+    def call(path, interface, member, signature=None, body=()):
+      if member == 'GetManagedObjects':
+        return (objects,)
+      raise failure[0]
+
+    self.enterContext(patch.object(bluez, '_call', call))
+    for error, code in [(BluetoothRejected('org.bluez.Error.Failed'), 'unreachable'), (TimeoutError(), 'unreachable'),
+                        (BluetoothRejected('org.bluez.Error.NotAuthorized'), 'changed')]:
+      failure[:] = [error]
+      with self.assertRaises(BluetoothRejected) as raised:
+        bluez.operation('connect', 'AA:BB:CC:DD:EE:FF')
+      self.assertEqual(raised.exception.code, code)
+    failure[:] = [BluetoothRejected('org.bluez.Error.Failed')]
+    with self.assertRaises(BluetoothRejected) as raised:
+      bluez.operation('disconnect', 'AA:BB:CC:DD:EE:FF')
+    self.assertEqual(raised.exception.code, 'changed')
 
   def test_each_bluez_close_releases_router_and_underlying_connection(self):
     closed = []

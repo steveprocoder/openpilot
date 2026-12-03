@@ -9,6 +9,7 @@ import tempfile
 
 from openpilot.starpilot.galaxy.companion import phone_uplink_active
 from openpilot.starpilot.software.history import MAX_COMMITS
+from openpilot.starpilot.software.update_sources import official_origin, update_is_forward, update_source
 
 from openpilot.common.vendor_manifest import validate_revision
 from openpilot.common.prebuilt_manifest import revision_digest, valid_receipt
@@ -40,8 +41,8 @@ def legacy_os_compatible(launch, current_os):
 
 
 def validate_legacy_return(git, revision, branch):
-  if branch not in ('Dom', 'StarPilot'):
-    raise FastUpdateIncompatible('Legacy return is only available for Dom and StarPilot 6.x releases')
+  if branch not in ('Dom', 'StarPilot', 'stable', 'testing'):
+    raise FastUpdateIncompatible('Legacy return is only available for supported StarPilot 6.x channels')
   entries = {}
   for row in git('ls-tree', '-rz', '--full-tree', revision).split('\0'):
     if row:
@@ -89,7 +90,7 @@ def run(command, cwd, progress=None, *, timeout=None, download=False, cancelled=
     raise FastUpdateError('Software downloads are disabled on the phone uplink')
   environment = dict(os.environ, GIT_LFS_SKIP_SMUDGE='1', GIT_TERMINAL_PROMPT='0', GIT_ASKPASS='/bin/false', SSH_ASKPASS='/bin/false')
   if timeout is None:
-    timeout = 120 if "fetch" in command or "reset" in command or "checkout" in command else 30
+    timeout = 12 if "ls-remote" in command else 120 if "fetch" in command or "reset" in command or "checkout" in command else 30
   output = bytearray()
   with subprocess.Popen(command, cwd=cwd, env=environment, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as process:
     assert process.stdout is not None
@@ -112,7 +113,7 @@ def run(command, cwd, progress=None, *, timeout=None, download=False, cancelled=
             pending_progress = None
             progress_at = time.monotonic()
           for key, _ in selector.select(min(0.1, max(0.0, deadline - time.monotonic()))):
-            chunk = os.read(key.fileobj.fileno(), 4096)
+            chunk = os.read(key.fd, 4096)
             if not chunk:
               selector.unregister(key.fileobj)
               continue
@@ -173,6 +174,8 @@ def fast_update(repo, branch, *, params, parked, expected_commit, current_os=Non
 
   notify('preparing', 'Resolving active branch...')
 
+  route_config = []
+
   def git(*arguments, stdin=None):
     command = [
       'git',
@@ -190,6 +193,7 @@ def fast_update(repo, branch, *, params, parked, expected_commit, current_os=Non
       'filter.lfs.smudge=',
       '-c',
       'filter.lfs.process=',
+      *route_config,
       *arguments,
     ]
     if run is _DEFAULT_RUN:
@@ -221,9 +225,19 @@ def fast_update(repo, branch, *, params, parked, expected_commit, current_os=Non
     recent = versions_only or selected_commit is not None
     history_limit = MAX_COMMITS if selected_commit is not None else RECENT_VERSION_LIMIT
     notify('fetching', f'Fetching {"recent versions" if recent else "latest shallow commit"} on {branch}...')
-    git('fetch', '--progress', f'--depth={history_limit if recent else 1}', '--filter=blob:none',
+    origin = git('remote', 'get-url', 'origin').strip()
+    check_forward = False
+    if official_origin(origin):
+      source, _, check_forward = update_source(origin, lambda url: git('ls-remote', '--heads', url, f'refs/heads/{branch}'))
+      if source != origin:
+        route_config = ['-c', f'url.{source}.insteadOf={origin}']
+    check_forward = check_forward and branch == initial_branch and selected_commit is None
+    depth = MAX_COMMITS if check_forward else history_limit if recent else 1
+    git('fetch', '--progress', f'--depth={depth}', '--filter=blob:none',
         '--no-tags', '--no-recurse-submodules', 'origin', f'refs/heads/{branch}')
     target = git('rev-parse', 'FETCH_HEAD^{commit}').strip()
+    if check_forward and not update_is_forward(git, previous, target):
+      raise FastUpdateError('This update host has no verified forward update for the installed branch')
     if recent:
       members = git('log', '--first-parent', f'-{history_limit}', '--format=%H', target, '--').splitlines()
       if selected_commit is not None:
@@ -241,7 +255,7 @@ def fast_update(repo, branch, *, params, parked, expected_commit, current_os=Non
         notify('complete', 'Recent versions are ready to review.')
         return 'versions-listed'
   notify('validating', 'Checking downloaded operating system and native artifacts...')
-  legacy_return = branch in ('Dom', 'StarPilot') and not git('ls-tree', target, '--', 'upstream-sync.json').strip()
+  legacy_return = branch in ('Dom', 'StarPilot', 'stable', 'testing') and not git('ls-tree', target, '--', 'upstream-sync.json').strip()
   if legacy_return:
     version = validate_legacy_return(git, target, branch)
     notify('validating', f'Returning to {branch} {version}; checking the legacy prebuilt release...')

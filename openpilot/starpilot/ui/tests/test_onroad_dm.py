@@ -54,7 +54,7 @@ class TestDriverMonitor(unittest.TestCase):
   def test_known_old_layout_migrates_without_losing_palette_positions_or_visibility(self):
     old = default_document()
     for layout in old['layouts'].values():
-      for key in ('driver_monitor', 'torque_bar', 'speed_limit_actions', 'model_confidence', 'conditional_mode', 'following_distance'):
+      for key in ('driver_monitor', 'torque_bar', 'model_confidence', 'conditional_mode', 'following_distance'):
         layout.pop(key, None)
     old['palette']['text'] = '#12345678'
     old['layouts']['large']['steering_wheel'].update(x=500.5, y=600.25, enabled=False)
@@ -256,23 +256,28 @@ class TestDriverMonitor(unittest.TestCase):
     native = NS(sm=sources, started_frame=10, is_onroad=lambda: True)
     with patch.object(runtime_app, 'ui_state', native), patch.object(runtime_app.time, 'monotonic_ns', return_value=now):
       session._render_driver_monitor(None, road())
+      assert session._driver_monitor_layer is not None
       self.assertTrue(session._driver_monitor_layer.render.call_args.kwargs['fresh'])
       for service in ('driverMonitoringState', 'driverStateV2'):
         with self.subTest(service=service):
           sources.recv_frame[service] = 10
           session._render_driver_monitor(None, road())
+          assert session._driver_monitor_layer is not None
           self.assertFalse(session._driver_monitor_layer.render.call_args.kwargs['fresh'])
           sources.recv_frame[service] = 11
           sources.logMonoTime[service] = now - 1_000_000_000
           session._render_driver_monitor(None, road())
+          assert session._driver_monitor_layer is not None
           self.assertFalse(session._driver_monitor_layer.render.call_args.kwargs['fresh'])
           sources.logMonoTime[service] = now
           sources.valid[service] = False
           session._render_driver_monitor(None, road())
+          assert session._driver_monitor_layer is not None
           self.assertFalse(session._driver_monitor_layer.render.call_args.kwargs['fresh'])
           sources.valid[service] = True
       sources.logMonoTime['selfdriveState'] = now - 1_000_000_000
       session._render_driver_monitor(None, road())
+      assert session._driver_monitor_layer is not None
       self.assertTrue(session._driver_monitor_layer.render.call_args.kwargs['fresh'])
 
   def test_saved_layout_migration_keeps_exact_original_bytes_as_commit_source(self):
@@ -285,7 +290,7 @@ class TestDriverMonitor(unittest.TestCase):
 
     old = default_document()
     for layout in old['layouts'].values():
-      for key in ('driver_monitor', 'torque_bar', 'speed_limit_actions', 'model_confidence', 'conditional_mode', 'following_distance'):
+      for key in ('driver_monitor', 'torque_bar', 'model_confidence', 'conditional_mode', 'following_distance'):
         layout.pop(key, None)
     old['palette']['text'] = '#12345678'
     old['layouts']['large']['current_speed'].update(x=700.5, y=200.25)

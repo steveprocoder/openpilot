@@ -2,13 +2,14 @@ name: FLM offroad contracts
 
 on:
   push:
-    branches: [Dom]
+    branches: [Dom, StarPilot, stable, testing, dev]
     paths:
       - 'openpilot/starpilot/flm/**'
       - 'openpilot/starpilot/lateral/**'
       - 'openpilot/starpilot/aol/**'
       - 'openpilot/starpilot/galaxy/web/js/flm*.js'
       - 'openpilot/starpilot/galaxy/tests/test_flm*.mjs'
+      - 'openpilot/starpilot/galaxy/drive_history.py'
       - 'openpilot/selfdrive/controls/lib/latcontrol*'
       - 'openpilot/selfdrive/controls/controlsd.py'
       - 'openpilot/system/manager/process_config.py'
@@ -23,6 +24,9 @@ on:
       - '.github/workflows/flm-offroad.yaml'
       - 'pyproject.toml'
       - 'uv.lock'
+  pull_request:
+    branches: [stable]
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
     inputs:
       source_sha:
@@ -62,7 +66,7 @@ jobs:
         timeout-minutes: 1
         run: |
           ruff check openpilot/starpilot/flm openpilot/selfdrive/controls/controlsd.py openpilot/selfdrive/controls/lib/latcontrol_pid.py openpilot/selfdrive/controls/lib/latcontrol_torque.py openpilot/system/manager/process_config.py
-          ty check openpilot/starpilot/flm openpilot/selfdrive/controls/controlsd.py openpilot/selfdrive/controls/lib/latcontrol_pid.py openpilot/selfdrive/controls/lib/latcontrol_torque.py openpilot/system/manager/process_config.py
+          uv run --isolated --frozen --only-group typecheck ty check --python "$(command -v python3)" openpilot/starpilot/flm openpilot/selfdrive/controls/controlsd.py openpilot/selfdrive/controls/lib/latcontrol_pid.py openpilot/selfdrive/controls/lib/latcontrol_torque.py openpilot/system/manager/process_config.py
       - name: Build native dependencies
         timeout-minutes: 10
         run: scons
@@ -71,10 +75,26 @@ jobs:
         run: |
           tools/op.sh test \
             openpilot/starpilot/flm/tests/test_offroad_backend.py \
+            openpilot/starpilot/flm/tests/test_offroad_report.py \
             openpilot/starpilot/flm/tests/test_offroad_coordinate_policy.py \
+            openpilot/starpilot/flm/tests/test_offroad_retained_trials.py \
+            openpilot/starpilot/flm/tests/test_offroad_process_lifecycle.py \
+            openpilot/starpilot/flm/tests/test_offroad_analysis_progress.py \
+            openpilot/starpilot/flm/tests/test_route_recording_clocks.py \
+            openpilot/starpilot/flm/tests/test_configured_route_recording.py \
+            openpilot/starpilot/flm/tests/test_observed_maneuvers.py \
+            openpilot/starpilot/flm/tests/test_pid_coordinate_proposals.py \
             openpilot/starpilot/flm/tests/test_offroad_equal_native_output.py \
+            openpilot/starpilot/flm/tests/test_offroad_fault_isolation.py \
+            openpilot/starpilot/flm/tests/test_device_vehicle_identity.py \
+            openpilot/starpilot/galaxy/tests/test_drive_history.py \
+            openpilot/starpilot/galaxy/tests/test_flm_acceptance.py \
             --json-output ci-results/flm-offroad.json
           .venv/bin/python -m pytest -q --import-mode=importlib \
+            openpilot/starpilot/flm/tests/test_steering_compatibility.py \
+            openpilot/starpilot/flm/tests/test_offroad_nonemitted_controls.py \
+            openpilot/starpilot/flm/tests/test_pending_review.py \
+            openpilot/starpilot/flm/tests/test_observed_maneuvers.py \
             openpilot/starpilot/flm/tests/test_upstream_producer_transport.py \
             openpilot/starpilot/flm/tests/test_clock_resolution_budget.py \
             openpilot/starpilot/flm/tests/test_consumption_join_clocks.py \

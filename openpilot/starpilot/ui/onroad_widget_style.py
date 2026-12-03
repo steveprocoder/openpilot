@@ -21,6 +21,28 @@ CONTROL_BORDER = rl.Color(196, 205, 208, 180)
 WIDGET_ANCHOR_OFFSET = 146
 
 
+# The large screen's top shade: full behind the HUD, then blended out into the camera view by the horizon.
+SCRIM_ALPHA, SCRIM_HOLD, SCRIM_END, SCRIM_STEPS = 115, 100, 760, 32
+
+
+def scrim_alpha(y: float) -> int:
+  # Smootherstep has no slope or curvature jump at either end, so no line shows where the fade starts or stops.
+  t = min(1., max(0., (y - SCRIM_HOLD) / (SCRIM_END - SCRIM_HOLD)))
+  return round(SCRIM_ALPHA * (1 - t * t * t * (t * (6 * t - 15) + 10)))
+
+
+_SCRIM_ROWS = [SCRIM_END * i // SCRIM_STEPS for i in range(SCRIM_STEPS + 1)]
+_SCRIM_BANDS = tuple((top, bottom - top, rl.Color(0, 0, 0, scrim_alpha(top)), rl.Color(0, 0, 0, scrim_alpha(bottom)))
+                     for top, bottom in zip(_SCRIM_ROWS, _SCRIM_ROWS[1:], strict=False))
+
+
+def draw_top_scrim(rect: rl.Rectangle) -> None:
+  """Darken the top of the camera view so the white HUD reads over bright skies."""
+  x, y, width = int(rect.x), int(rect.y), int(rect.width)
+  for top, height, upper, lower in _SCRIM_BANDS:
+    rl.draw_rectangle_gradient_v(x, y + top, width, height, upper, lower)
+
+
 def roundness_for(rect: rl.Rectangle, radius: float = CONTROL_RADIUS) -> float:
   """Convert a pixel corner radius to Raylib's normalized roundness value."""
   return min(1.0, radius / max(1.0, min(rect.width, rect.height) / 2.0))

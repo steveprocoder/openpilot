@@ -3,10 +3,12 @@ from opendbc.car.hyundai.ioniq5pe_long_profile import required as pe_long_requir
 from opendbc.car.pedal import supported_pedal_detected
 from opendbc.car.hyundai.classic_scc_aol import CLASSIC_SCC_IDS
 from opendbc.car import Bus, get_safety_config, structs, uds
+from opendbc.car.hyundai.discovery import kona_electric_se_candidate
+from opendbc.car.hyundai.fingerprints import FW_VERSIONS
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.non_scc_aol import NON_SCC_IDS
 from opendbc.car.hyundai.values import (is_blended, is_blended_alpha, HyundaiFlags, CAR, DBC, HyundaiSafetyFlags, CANFD_ANGLE_MODEL_BITS,
-                                        CANFD_ANGLE_OBSERVED_ADAS_BIT, HYUNDAI_MRR35_RADAR_DBC, HYUNDAI_MRR30_RADAR_DBC,
+                                        CANFD_ANGLE_OBSERVED_ADAS_BIT, CARNIVAL_2027_CAMERA_FW, HYUNDAI_MRR35_RADAR_DBC, HYUNDAI_MRR30_RADAR_DBC,
                                         HYUNDAI_GV70_RADAR_DBC, HYUNDAI_G90_RADAR_DBC, HYUNDAI_MRREVO14F_RADAR_DBC)
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR, MRR35_RADAR_START_ADDR, MRR30_RADAR_START_ADDR, radar_bus, \
                                                stinger_2022_radar_available
@@ -121,9 +123,44 @@ class CarInterface(CarInterfaceBase):
       return -3.5, 3.5
     return CarInterfaceBase.get_pid_accel_limits(CP, current_speed, cruise_speed, faster_takeoffs=faster_takeoffs)
 
+  @classmethod
+  def get_params(cls, candidate, fingerprint, car_fw, alpha_long, is_release, docs, *, vin=""):
+    cp = super().get_params(candidate, fingerprint, car_fw, alpha_long, is_release, docs)
+    if candidate == CAR.HYUNDAI_KONA_EV_2023_NON_SCC:
+      identified = kona_electric_se_candidate(vin, fingerprint, car_fw) == candidate
+      if (identified and fingerprint.get(0, {}).get(0x391) == 8 and fingerprint.get(2, {}).get(0x485) == 4 and
+          cp.safetyConfigs[-1].safetyParam == 0x1841):
+        cp.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.KONA_EV_LABEL_CRUISE.value
+      else:
+        cp.dashcamOnly = True
+        cp.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput)]
+      cp.autoResumeSng = False
+    return cp
+
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
     ret.brand = "hyundai"
+
+    i30 = candidate == CAR.HYUNDAI_I30_2026
+    if i30:
+      expected = FW_VERSIONS[candidate]
+      exact = {(fw.ecu.raw, fw.address, None): bytes(fw.fwVersion) for fw in car_fw
+               if fw.subAddress == 0 and bytes(fw.fwVersion).startswith(b"\xf1\x00")}
+      qualified = (not is_release and all(exact.get(key) in versions for key, versions in expected.items()) and
+                   fingerprint[2].get(0x420) == 8 and fingerprint[2].get(0x421) == 8 and
+                   fingerprint[2].get(0x340) == 8 and
+                   fingerprint[2].get(0x485) == 8)
+      if qualified:
+        ret.flags |= (HyundaiFlags.CHECKSUM_CRC8 | HyundaiFlags.CAMERA_SCC).value
+
+    if i30 and not qualified:
+      # Controls may construct a PID for this profile. Keep it inert with valid gains.
+      ret.lateralTuning.pid.kpBP = ret.lateralTuning.pid.kiBP = [0.0]
+      ret.lateralTuning.pid.kpV = ret.lateralTuning.pid.kiV = [0.0]
+      ret.dashcamOnly = True
+      ret.radarUnavailable = True
+      ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput)]
+      return ret
 
     if is_blended(ret):
       cam_can = CanBus(None, fingerprint).CAM
@@ -310,7 +347,9 @@ class CarInterface(CarInterfaceBase):
       ret.alphaLongitudinalAvailable = not is_release
       alpha_long = False
     from opendbc.car.hyundai.legacy_long_aol import CARS as legacy_long_cars
-    ret.openpilotLongitudinalControl = alpha_long and ret.alphaLongitudinalAvailable and candidate not in legacy_long_cars
+    if candidate == CAR.KIA_CARNIVAL_2025 and any(fw.ecu == Ecu.fwdCamera and fw.fwVersion == CARNIVAL_2027_CAMERA_FW for fw in car_fw):
+      ret.alphaLongitudinalAvailable = False
+    ret.openpilotLongitudinalControl = not i30 and alpha_long and ret.alphaLongitudinalAvailable and candidate not in legacy_long_cars
     if (candidate in (CAR.KIA_CARNIVAL_2025, CAR.KIA_CARNIVAL_HEV_4TH_GEN) and
         ret.flags & HyundaiFlags.CANFD_ALT_BUTTONS and 0x1aa in fingerprint[CAN.ECAN] and
         not ret.openpilotLongitudinalControl):
@@ -397,6 +436,16 @@ class CarInterface(CarInterfaceBase):
     from opendbc.car.hyundai.gv60_startup import select_profile as gv60_select_profile
     gv60_select_profile(ret, is_release=is_release)
 
+    if i30:
+      ret.alphaLongitudinalAvailable = False
+      ret.openpilotLongitudinalControl = False
+      ret.pcmCruise = True
+      ret.radarUnavailable = True
+      ret.autoResumeSng = False
+      ret.flags &= ~HyundaiFlags.SEND_LFA.value
+      ret.minSteerSpeed = 5.0
+      ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.hyundai, 0x6200)]
+
     return ret
 
   def update(self, can_packets):
@@ -407,9 +456,11 @@ class CarInterface(CarInterfaceBase):
     if recovery is not None:
       can_packets = list(can_packets)
       recovery.observe(can_packets, self.CC.frame)
+    stock_lkas_damping = getattr(self.CS, "stock_lkas_damping", None)
     if (self.CS.pe_ready is not None or self.CS.gv70_camera_lead is not None or self.CS.ev9_camera_lead is not None or
         self.CS.ioniq6_camera_lead is not None or self.CS.torque_ev_camera_lead is not None or
-        self.CS.forte_lkas_sources is not None or self.CS.stock_lfa_status is not None):
+        self.CS.forte_lkas_sources is not None or self.CS.stock_lfa_status is not None or
+        stock_lkas_damping is not None):
       # This isolated optional parser must never join required controls health.
       can_packets = list(can_packets)
       if self.CS.gv70_camera_lead is not None:
@@ -424,6 +475,8 @@ class CarInterface(CarInterfaceBase):
         self.CS.torque_ev_camera_lead.update(can_packets)
       if self.CS.forte_lkas_sources is not None:
         self.CS.forte_lkas_sources.update(can_packets)
+      if stock_lkas_damping is not None:
+        stock_lkas_damping.update(can_packets)
       if self.CS.stock_lfa_status is not None:
         self.CS.stock_lfa_status.update(can_packets)
         self.CS.stock_cluster_status.update(can_packets)

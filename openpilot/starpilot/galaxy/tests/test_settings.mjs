@@ -152,24 +152,22 @@ assert.match(SettingsPage.template, /:initial-panel="state\.layoutPanel" @target
 assert.doesNotMatch(SettingsPage.template, /Use Colors &amp; Layout to arrange widgets and change colors/)
 assert.match(SettingsPage.template, /Configure lane-change assistance, signal timing, steering pace and following gap\./)
 assert.match(SettingsPage.template, /Adjust acceleration, braking and following for each driving personality\./)
-assert.match(SettingsPage.template, /Tune low-speed following and jerk, blending toward Relaxed at higher speeds\./)
+assert.match(SettingsPage.template, /Tune low-speed following and jerk, blending toward Aggressive at higher speeds\./)
 const app = (await import('node:fs')).readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8')
 assert.match(app, /:initial-panel="route\.path === '\/appearance' \? 'display' : 'widgets'"/)
-const filtered = SettingsPage.computed.visibleRows.call({ state: { query: "lane", data: { rows: [
+const pageRows = SettingsPage.computed.visibleRows.call({ state: { data: { rows: [
   { label: "SLC", value: "Off", reason: "" }, { label: "Lane Centering", value: "On", reason: "" },
 ] } } })
-assert.deepEqual(filtered.map(({ index }) => index), [1]) // Filter keeps the original owner row index.
+assert.deepEqual(pageRows.map(({ index }) => index), [0, 1]) // Keep the original owner row indices.
 
 const developerRows = [{ label: "Use VOACC", value: "Off", reason: "" }, { label: "StarPort", value: "", reason: "", heading: true },
   { label: "Stay on Wi-Fi", value: "On", reason: "" }, { label: "Allow H.265 video", value: "Off", reason: "" }]
-const cardsFor = (query) => {
-  const view = { state: { query, data: { rows: developerRows } }, initialPage: "developer", activeSection: {} }
+const cardsFor = () => {
+  const view = { state: { data: { rows: developerRows } }, initialPage: "developer", activeSection: {} }
   view.visibleRows = SettingsPage.computed.visibleRows.call(view)
   return SettingsPage.computed.rowCards.call(view).map(({ title, entries }) => [title, entries.map(({ index }) => index)])
 }
-assert.deepEqual(cardsFor(""), [["", [0]], ["StarPort", [2, 3]]], "a heading row starts its own card")
-assert.deepEqual(cardsFor("h.265"), [["", []], ["StarPort", [3]]], "search keeps a row in its card when the heading is filtered out")
-assert.deepEqual(cardsFor("voacc"), [["", [0]]], "an emptied card is not shown")
+assert.deepEqual(cardsFor(), [["", [0]], ["StarPort", [2, 3]]], "a heading row starts its own card")
 
 const experimentRows = [{ label: "Stay on Wi-Fi", value: "On", reason: "" }, { key: "heading:experiments", label: "Specific car experiments", value: "", reason: "", heading: true, collapsed: true },
   { label: "Try experimental fixes", value: "Off", reason: "" }]
@@ -180,7 +178,6 @@ const experimentCards = (state) => {
 }
 assert.deepEqual(experimentCards({ openCards: [] }), [["", true], ["Specific car experiments", false]], "a collapsible group starts closed")
 assert.deepEqual(experimentCards({ openCards: ["heading:experiments"] }), [["", true], ["Specific car experiments", true]])
-assert.deepEqual(experimentCards({ openCards: [], query: "experimental" }).at(-1), ["Specific car experiments", true], "searching opens a matching group")
 const toggled = { state: { openCards: [] } }
 SettingsPage.methods.toggleCard.call(toggled, "heading:experiments")
 assert.deepEqual(toggled.state.openCards, ["heading:experiments"])
@@ -193,7 +190,7 @@ await conditional.reply(0, { ...lane, page: "hub", rows: [{ label: "Conditional 
   value: "Development saved settings", available: true, action: false }] })
 conditional.feed.load("conditional")
 assert.equal(conditional.requests[1].url, "./api/settings/pages/conditional")
-await conditional.reply(1, { ...lane, page: "conditional", rows: [{ ...lane.rows[0], label: "Saved driving mode",
+await conditional.reply(1, { ...lane, page: "conditional", rows: [{ ...lane.rows[0], label: "Driving Mode",
   value: "Stock", choices: ["Stock", "Conditional Experimental", "Conditional Chill"] }] })
 conditional.feed.preview(0, 1)
 await conditional.reply(2, { intent: "mode-once", question: "Save for a later drive?", proposed: "Conditional Experimental" })
@@ -421,21 +418,14 @@ assert.equal(htmlStates.at(-1).error, "Galaxy could not load settings. Refresh t
 htmlFeed.stop()
 
 const sections = (await import('../web/js/settings.js')).SETTINGS_SECTIONS
-assert.equal(sections.at(-1).id, 'developer')
-const catalog = JSON.parse((await import('node:fs')).readFileSync(new URL('../web/data/catalog.json', import.meta.url), 'utf8'))
-assert(!catalog.tools.some(tool => tool.path.startsWith('/developer')))
-const category = {state:{section:'lateral',developerOpen:false,cloudOpen:false,data:{page:'hub'}},busy:false,
-  feed:{active:true,stop(){this.active=false},start(page){this.active=true;category.started=page},
-    load(page, options){category.loaded={page,options};category.state.data={page}}}}
-SettingsPage.methods.selectSection.call(category, sections.at(-1))
-assert.equal(category.state.developerOpen, true)
-assert.equal(category.feed.active, true)
-assert.deepEqual(category.loaded, {page: 'developer', options: {keepData: false, quiet: false}})
-SettingsPage.methods.back.call(category)
-assert.equal(category.state.developerOpen, true) // Developer is a direct section, with no cloud submenu.
-SettingsPage.methods.selectSection.call(category, sections[0])
-assert.equal(category.state.developerOpen, false)
-assert.deepEqual(category.loaded, {page: 'hub', options: {keepData: false, quiet: false}})
+assert(!sections.some(section => section.id === 'developer'))
+assert.equal(sections.at(-1).id, 'device')
+assert.equal(sections.at(-1).label, 'Device & System')
+assert(!sections.some(section => section.id === 'localization'))
+assert(sections.find(section => section.id === 'device').pages.includes('localization'))
+assert(sections.find(section => section.id === 'device').pages.includes('starport_options'))
+assert(!sections.find(section => section.id === 'longitudinal').pages.includes('driving_options'))
+assert.match(SettingsPage.template, /state.data\?\.page === 'data'/)
 
 for (const subtitle of ["Off: Motion monitoring is disabled.", "Not armed: Battery is low or its charge cannot be checked.", "Not armed: The car is on or the device is shutting down."]) {
   assert.equal(sentryMonitorStatus({ subtitle }).label, "Disarmed")
@@ -475,3 +465,21 @@ const brakeRows = SettingsPage.computed.visibleRows.call({
   ] } },
 })
 assert.equal(brakeRows[0].row.label, "Disengage AOL on Brake")
+
+// Browser settings cancel device polling and never require a device request.
+{
+  const { feed, requests, timers, reply } = fixture()
+  feed.active = true
+  const loading = feed.load('browser_preferences')
+  assert.equal(requests[0].url, './api/settings/mode')
+  await reply(0, { mode: 'simple' })
+  await loading
+  assert.equal(feed.data.page, 'browser_preferences')
+  assert.equal(requests.length, 1)
+  feed.scheduleParkedRefresh()
+  assert.equal(timers.size, 0)
+  const device = SETTINGS_SECTIONS.find(section => section.id === "device")
+  const rows = SettingsPage.computed.visibleRows.call({initialPage:'hub', activeSection:device, state:{query:'', data:{page:'hub',rows:[]}}})
+  assert.deepEqual(rows.map(({row})=>row.page), ['power','data','starport_options','browser_preferences','localization','developer'])
+  feed.stop()
+}

@@ -2,7 +2,7 @@ from dataclasses import replace
 
 from opendbc.car import structs
 from opendbc.car.toyota.config_cache import cached_config
-from opendbc.car.toyota.values import CAR, ToyotaFlags, ToyotaSafetyFlags, EPS_SCALE, uses_toyota_auto_hold_aeb
+from opendbc.car.toyota.values import ARS510_RADAR_CAR, CAR, ToyotaFlags, ToyotaSafetyFlags, EPS_SCALE, uses_toyota_auto_hold_aeb
 from openpilot.starpilot.aol.policy import AolVehiclePolicy
 from openpilot.starpilot.aol.intent import AolCardIntent, AOL_TOGGLE
 
@@ -28,12 +28,6 @@ AOL_WORDS = frozenset((
 
 SECOC_TORQUE_CARS = frozenset((CAR.TOYOTA_SIENNA_4TH_GEN, CAR.TOYOTA_RAV4_PRIME, CAR.TOYOTA_YARIS))
 RADAR_TORQUE_CARS = frozenset((CAR.TOYOTA_CHR_TSS2, CAR.TOYOTA_RAV4_TSS2_2022))
-CAMERA_TORQUE_CARS = frozenset((
-  CAR.TOYOTA_ALPHARD_TSS2, CAR.TOYOTA_AVALON_TSS2, CAR.TOYOTA_CAMRY_TSS2, CAR.TOYOTA_COROLLA_TSS2,
-  CAR.TOYOTA_HIGHLANDER_TSS2, CAR.TOYOTA_PRIUS_TSS2, CAR.TOYOTA_RAV4_TSS2, CAR.TOYOTA_MIRAI,
-  CAR.LEXUS_ES_TSS2, CAR.LEXUS_NX_TSS2, CAR.LEXUS_LC_TSS2, CAR.LEXUS_RX_TSS2,
-  CAR.LEXUS_IS_TSS2, CAR.LEXUS_RC_TSS2,
-))
 
 
 def secoc_qualified(cp, *, marked_only=False):
@@ -44,6 +38,9 @@ def secoc_qualified(cp, *, marked_only=False):
     if cp.openpilotLongitudinalControl:
       required |= ToyotaFlags.DISABLE_RADAR
   allowed = required | ToyotaFlags.HYBRID | ToyotaFlags.HAS_BSM
+  if radar:
+    # the ACC target receiver also runs under alpha long's radar disable (DISABLE_RADAR)
+    allowed |= ToyotaFlags.ARS510_RADAR
   if (cp is None or cp.brand != 'toyota' or cp.carFingerprint not in SECOC_TORQUE_CARS or
       cp.notCar or cp.passive or cp.dashcamOnly or not cp.pcmCruise or (not cp.openpilotLongitudinalControl and not radar) or
       not cp.secOcRequired or not cp.secOcKeyAvailable or
@@ -80,10 +77,9 @@ def radar_filter_qualified(cp, *, marked_only=False):
   if cp.carFingerprint in (CAR.TOYOTA_RAV4_TSS2_2022, CAR.TOYOTA_CHR_TSS2):
     required |= ToyotaFlags.TSS2 | ToyotaFlags.RADAR_ACC | ToyotaFlags.RAISED_ACCEL_LIMIT
   allowed = required | ToyotaFlags.HYBRID | ToyotaFlags.HAS_BSM | ToyotaFlags.FILTER_BUTTONS
-  if cp.carFingerprint == CAR.TOYOTA_RAV4_TSS2_2022:
-    allowed |= ToyotaFlags.ARS510_RADAR | ToyotaFlags.ARS510_FUSED
-  return bool(cp.flags & required == required and not int(cp.flags) & ~int(allowed) and
-              (not cp.flags & ToyotaFlags.ARS510_FUSED or cp.flags & ToyotaFlags.ARS510_RADAR))
+  if cp.carFingerprint in ARS510_RADAR_CAR:
+    allowed |= ToyotaFlags.ARS510_RADAR
+  return bool(cp.flags & required == required and not int(cp.flags) & ~int(allowed))
 
 
 def angle_qualified(cp, *, marked_only=False):
@@ -155,6 +151,9 @@ def qualified(cp, *, marked_only=False):
   from opendbc.car.toyota.prius_longitudinal import configured as prius_filter_configured
   if cp is not None and prius_filter_configured(cp):
     return cp.alternativeExperience in ((32,) if marked_only else (0, 32))
+  from opendbc.car.toyota.interface import CAMERA_TORQUE_CARS, camera_stock_acc_supported
+  if camera_stock_acc_supported(cp) and not cp.openpilotLongitudinalControl:
+    return cp.alternativeExperience in ((32,) if marked_only else (0, 32))
   if (cp is None or cp.brand != 'toyota' or cp.carFingerprint not in CAMERA_TORQUE_CARS | RADAR_TORQUE_CARS or
       cp.notCar or cp.passive or cp.dashcamOnly or not cp.pcmCruise or
       (cp.carFingerprint not in RADAR_TORQUE_CARS and not cp.openpilotLongitudinalControl) or
@@ -168,7 +167,12 @@ def qualified(cp, *, marked_only=False):
   allowed_experience = (32 | hold_permission,) if hold else (32,)
   if not marked_only:
     allowed_experience += (0, hold_permission) if hold else (0,)
-  if (cp.alternativeExperience not in allowed_experience or
+  from opendbc.car.toyota import enhanced_bsm
+  from opendbc.safety import ALTERNATIVE_EXPERIENCE
+  experience = cp.alternativeExperience
+  if enhanced_bsm.configured(cp):
+    experience &= ~ALTERNATIVE_EXPERIENCE.TOYOTA_ENHANCED_BSM
+  if (experience not in allowed_experience or
       hold and not toyota_auto_hold_supported(cp)):
     return False
   required_flags = ToyotaFlags.TSS2 | ToyotaFlags.NO_DSU | ToyotaFlags.RAISED_ACCEL_LIMIT
@@ -180,7 +184,8 @@ def qualified(cp, *, marked_only=False):
     if hold:
       return False
   allowed_flags = required_flags | ToyotaFlags.HYBRID | ToyotaFlags.HAS_BSM
-  if cp.carFingerprint == CAR.TOYOTA_RAV4_TSS2_2022 and not cp.openpilotLongitudinalControl:
+  if cp.carFingerprint in ARS510_RADAR_CAR:
+    # the ACC target receiver also runs under alpha long's radar disable (DISABLE_RADAR)
     allowed_flags |= ToyotaFlags.ARS510_RADAR
   if cp.flags & required_flags != required_flags or int(cp.flags) & ~int(allowed_flags | ToyotaFlags.AUTO_BRAKE_HOLD):
     return False
@@ -272,3 +277,21 @@ def held_lateral_pedal(owner, cs):
     isfinite(cs.vEgoRaw) and isfinite(cs.vEgo) and
     (not cs.brakePressed or cs.standstill or cs.vEgo >= settings.pause_brake_mps) and
     not cs.seatbeltUnlatched and not physical_cancel(cs, owner.CP))
+
+
+def healthy_gas_transport_native(sm, cp, cs, session, now_ns):
+  """Retain established LAT intent during gas override; never grant LONG."""
+  from math import isfinite
+  from openpilot.starpilot.nostalgia import physical_cancel
+  from openpilot.starpilot.aol.transport_pause import _healthy_transport_native
+  if (not qualified(cp, marked_only=True) or not cp.openpilotLongitudinalControl or
+      not cs.gasPressed or cs.brakePressed or cs.regenBraking or not cs.cruiseState.available or
+      not cs.cruiseState.enabled or cs.accFaulted or cs.vehicleSensorsInvalid or cs.steeringDisengage or
+      cs.doorOpen or cs.seatbeltUnlatched or physical_cancel(cs, cp) or
+      cs.gearShifter not in (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.sport,
+                             structs.CarState.GearShifter.low, structs.CarState.GearShifter.brake) or
+      not isfinite(cs.vEgo) or not isfinite(cs.vEgoRaw)):
+    return None
+  native = _healthy_transport_native(sm, cp, cs, session, now_ns, require_longitudinal=False)
+  return native if (native is not None and native.pandaInventory and native.requestedLateral and
+    native.lateralAllowed and native.requestedLongitudinal and not native.longitudinalAllowed) else None

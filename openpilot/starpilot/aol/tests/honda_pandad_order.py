@@ -25,13 +25,19 @@ class PandadOrder:
 
   def exchange(self, line):
     assert self.process.poll() is None
+    assert self.process.stdin is not None
     self.process.stdin.write(line + '\n')
+    assert self.process.stdin is not None
     self.process.stdin.flush()
+    assert self.process.stdout is not None
     result = self.process.stdout.readline().strip().split()
     assert result, self.process.poll()
     return result
 
-  def step(self, driven, published, now):
+  def step(self, driven, published, now, *, after_health_read=None):
+    health_controls = bool(self.safety.get_controls_allowed()) if after_health_read is not None else None
+    if after_health_read is not None:
+      after_health_read()
     before = self.status()
     axis_event = driven['aolAxisState']
     axis = axis_event.aolAxisState
@@ -83,7 +89,7 @@ class PandadOrder:
             mode,
             word,
             32,
-            bool(self.safety.get_controls_allowed()),
+            bool(self.safety.get_controls_allowed()) if health_controls is None else health_controls,
             not bool(self.safety.safety_config_valid()),
             False,
             (int(bool(self.safety.get_relay_malfunction())) | self.reported_diagnostic_mask),
@@ -94,8 +100,10 @@ class PandadOrder:
     return wire, {'before': before, 'plan': (capable, request, retain), 'heartbeat': self.heartbeat, 'after': after, 'session': session}
 
   def close(self):
+    assert self.process.stdin is not None
     self.process.stdin.close()
     try:
       assert self.process.wait(timeout=10) == 0
     finally:
+      assert self.process.stdout is not None
       self.process.stdout.close()

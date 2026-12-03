@@ -14,6 +14,7 @@ from openpilot.starpilot.speed_limits.planner_host import (
   SLC_ACTIONS, SavedSlcLifecycle, action_from_message, cruise_event_from_message, current_cruise_event, receive_slc_events,
 )
 from openpilot.starpilot.longitudinal.profile_runtime import ProfileHost
+from openpilot.starpilot.longitudinal.drive_mode import capable as drive_mode_capable, observe as observe_drive_mode
 from openpilot.starpilot.longitudinal.lane_change_gap import LaneGapPreferences
 from openpilot.starpilot.longitudinal.experimental_release import ConditionalHandoff
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproachKey
@@ -231,7 +232,7 @@ def update_curve_frame(planner: LongitudinalPlanner, sm, CP, now_ns: int, *, hos
                        event: CurveDriverEvent | None = None, lane_change_policy=None,
                        global_braking_response: str | None = None, selected_profiles=None, conditional_handoff: ConditionalHandoff | None = None,
                        lead_approach_key: LeadApproachKey | None = None, force_stop_provider=None,
-                       faster_lead_takeoff: bool = False, wheel_coast=None, experimental_speed_nudge: bool = True):
+                       faster_lead_takeoff: bool = False, wheel_coast=None, experimental_speed_nudge: bool = False):
   """One model cycle: MPC chooses follow time, then Curve samples and receives winner feedback."""
   if host is None:
     planner.update(sm, cruise_ceiling=cruise_ceiling, profile_tuning=profile_tuning, traffic_mode=traffic_mode,
@@ -323,7 +324,22 @@ def starpilot_main():
   cloudlog.info("plannerd got CarParams: %s", CP.brand)
 
   ldw = LaneDepartureWarning()
-  longitudinal_planner = LongitudinalPlanner(CP)
+  from openpilot.starpilot.longitudinal.developer_tuning import read_tuning
+  from openpilot.starpilot.longitudinal.downhill_coast import read_surplus
+  from openpilot.starpilot.navigation.slowdown import DEFAULT_SLOWDOWN_PERCENT
+  navigation_slowdown_percent = DEFAULT_SLOWDOWN_PERCENT
+  if CP.openpilotLongitudinalControl and not CP.passive and not CP.dashcamOnly:
+    from openpilot.starpilot.navigation.owner import NavigationOwner
+    try:
+      navigation_slowdown_percent = NavigationOwner().read()['turnSlowdownPercent']
+    except (OSError, ValueError):
+      pass
+  downhill_available = CP.openpilotLongitudinalControl and not (CP.passive or CP.dashcamOnly or CP.notCar)
+  longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP),
+                                             navigation_slowdown_percent=navigation_slowdown_percent)
+  downhill_request_ns = -1_000_000_000
+  if downhill_available and 'REPLAY' in os.environ:
+    longitudinal_planner.downhill_surplus_mps = read_surplus(params)
   nudge_preferences = NudgePreferences(params)
   # Saved-on features start only for a finalized, supported driving owner. Their
   # current-source and longitudinal authority checks still run every frame.
@@ -380,13 +396,16 @@ def starpilot_main():
   if conditional_host is not None:
     subscribed_services.append('starpilotRadarState')
   optional_slc = slc_lifecycle.source_services() if slc_available else []
-  if force_stop_owner is not None:
+  if force_stop_owner is not None or drive_mode_capable(CP):
     optional_slc.append('starpilotCarState')
   if force_stop_owner is not None and 'slcVisionObservation' not in optional_slc:
     optional_slc.append('slcVisionObservation')
   subscribed_services.extend(optional_slc)
   subscribed_services.append('starpilotNavigation')
   optional_conditional = ['starpilotNavigation'] + (['starpilotRadarState'] if conditional_host is not None else []) + optional_slc
+  if downhill_available:
+    subscribed_services.append('deviceMotion')
+    optional_conditional.append('deviceMotion')
   sm = messaging.SubMaster(subscribed_services, poll='modelV2',
                            ignore_alive=optional_conditional, ignore_valid=optional_conditional,
                            ignore_avg_freq=optional_conditional)
@@ -399,7 +418,11 @@ def starpilot_main():
         # Due saved-setting verification can block on Params. Complete it
         # before acquiring the model and fast-source batch, not after that
         # batch has already begun aging toward the CEM freshness deadline.
-        slc_lifecycle.refresh(time.monotonic_ns(), pending_actions=pending_slc_actions, pending_cruise=pending_slc_cruise)
+        settings_now_ns = time.monotonic_ns()
+        slc_lifecycle.refresh(settings_now_ns, pending_actions=pending_slc_actions, pending_cruise=pending_slc_cruise)
+        if downhill_available and not 0 <= settings_now_ns - downhill_request_ns < 1_000_000_000:
+          downhill_request_ns = settings_now_ns
+          longitudinal_planner.downhill_surplus_mps = read_surplus(params)
       sm.update()
       if sm.updated['modelV2']:
         # Only explicit replay uses the recorded model timeline. In a live host,
@@ -410,7 +433,7 @@ def starpilot_main():
         current_start_ns = (int(sm['deviceState'].startedMonoTime)
                             if 'deviceState' in subscribed_services and sm.valid['deviceState'] and
                             sm.alive['deviceState'] and 0 < sm.logMonoTime['deviceState'] <= now_ns else 0)
-        if stop_resume_sock is not None:
+        if stop_resume_sock is not None and force_stop_owner is not None:
           collect_resume(force_stop_owner.resume, stop_resume_sock, messaging.recv_one_or_none,
                          now_ns=now_ns, drive_id=current_start_ns,
                          receive_clock=time.monotonic_ns if 'REPLAY' not in os.environ else None)
@@ -511,7 +534,8 @@ def starpilot_main():
         # selected response supersedes the old global-only channel.
         global_braking_response = None
         selected_profiles = (profile_host.sample_selected(now_ns, sm['selfdriveState'].personality,
-                              sm['carState'].vEgo, CP, traffic_mode=traffic_mode, legacy=profile_tuning)
+                              sm['carState'].vEgo, CP, traffic_mode=traffic_mode, legacy=profile_tuning,
+                              drive_mode=observe_drive_mode(sm, now_ns=now_ns))
                              if profile_replay and profile_host is not None and
                              _profile_frame_valid(sm, now_ns) else None)
         lane_change_policy = lane_gap_preferences.sample(now_ns) if lane_gap_preferences is not None else None
@@ -533,6 +557,10 @@ def starpilot_main():
               return force_stop_owner.sample(sm, CP, now_ns=clock_pair[0], now_boot_ns=clock_pair[1],
                                               drive_id=current_start_ns, follow_seconds=follow_seconds,
                                               traffic_mode=traffic_mode, takeoff_enabled=faster_lead_takeoff)
+        speed_nudge = nudge_preferences.sample(now_ns)
+        longitudinal_planner.gentle_curve_slowdown = nudge_preferences.gentle_curve_slowdown
+        personality = "traffic" if traffic_mode is True else str(sm["selfdriveState"].personality)
+        longitudinal_planner.personality_boost_scale = nudge_preferences.boost_scales.get(personality, 1.0)
         curve_result = update_curve_frame(longitudinal_planner, sm, CP, now_ns, host=curve_host,
                                           cruise_ceiling=cruise_ceiling,
                                           profile_tuning=profile_tuning,
@@ -542,7 +570,7 @@ def starpilot_main():
                                           lead_approach_key=lead_approach_key, force_stop_provider=force_stop_provider,
                                           drive_id=current_start_ns, event=curve_event,
                                           faster_lead_takeoff=faster_lead_takeoff, wheel_coast=(wheel_coast, params),
-                                          experimental_speed_nudge=nudge_preferences.sample(now_ns))
+                                          experimental_speed_nudge=speed_nudge)
         if curve_preferences is not None and curve_host is not None and curve_result is not None:
           curve_preferences.persist(curve_host, curve_result, now_ns)
           assert curve_status is not None

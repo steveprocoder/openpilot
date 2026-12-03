@@ -28,8 +28,10 @@ LEASE_TIMEOUT_S = 10.0
 READY_TIMEOUT_S = 5.0
 # The car's network never appeared this many times on aa0; finish the session on wlan0 in case aa0 is the reason.
 DEDICATED_TIMEOUTS = 2
-HOME_RETRY_S = 60.0
+HOME_RETRY_S = 15.0
 HOME_RETRY_MAX_S = 300.0
+HOME_CHECK_S = 15.0        # how often a held wlan0 looks for an allowed network to join
+HOTSPOT_PAUSE_WAIT_S = 10.0
 
 
 class DedicatedInterface:
@@ -85,11 +87,24 @@ class DedicatedInterface:
       child.stdout.close()
 
 
+def _join_policy() -> dict:
+  from openpilot.starpilot.galaxy.network_prefs import read_prefs
+  return read_prefs()
+
+
+def _hotspot():
+  try:
+    from openpilot.starpilot.galaxy import hotspot
+    return hotspot
+  except Exception:
+    return None
+
+
 class DedicatedLease:
   """The car's Wi-Fi on aa0, falling back to the legacy lease on wlan0 for a session that cannot use it."""
 
   def __init__(self, log: Callable[..., None], fallback_interface: str, lease_factory, interface_factory=None,
-               enabled: bool = True):
+               enabled: bool = True, join_policy: Callable[[], dict] | None = None, hotspot=None):
     self.log, self.fallback_interface = log, fallback_interface
     self.lease_factory, self.interface_factory = lease_factory, interface_factory or DedicatedInterface
     self.enabled = enabled
@@ -106,6 +121,9 @@ class DedicatedLease:
     self._home_lock = threading.Lock()
     self._home_retry: threading.Timer | None = None
     self._home_holds = 0
+    self._join_stalled = False
+    self._last_join = ""
+    self.join_policy, self.hotspot = join_policy or _join_policy, hotspot if hotspot is not None else _hotspot()
 
   @property
   def local_ip(self):
@@ -163,7 +181,11 @@ class DedicatedLease:
   def hold_home_wifi(self) -> None:
     """Hold wlan0 off the shared radio; each hold lasts longer, up to HOME_RETRY_MAX_S."""
     with self._home_lock:
-      if self.legacy or self._cancel.is_set() or self.home is not None:
+      if self.legacy or self._cancel.is_set():
+        return
+      if self.home is not None:
+        if self._home_retry is None:
+          self._arm(HOME_CHECK_S)  # the network joined during this drive was lost again
         return
       home = self.lease_factory(self.log, self.fallback_interface)
       try:
@@ -177,14 +199,74 @@ class DedicatedLease:
       self.home = home
       after_s = min(HOME_RETRY_S * 2 ** min(self._home_holds, 5), HOME_RETRY_MAX_S)
       self._home_holds += 1
-      self._home_retry = threading.Timer(after_s, self._release_home)
-      self._home_retry.daemon = True
-      self._home_retry.start()
+      self._arm(after_s)
       self.log("wifi_home_held", interface=self.fallback_interface, retry_after_s=after_s)
+
+  def _arm(self, after_s: float) -> None:
+    self._home_retry = threading.Timer(after_s, self._retry_home)
+    self._home_retry.daemon = True
+    self._home_retry.start()
 
   def stop_home_join(self) -> None:
     """Stop a wlan0 join that stalls the car."""
-    self.hold_home_wifi()
+    with self._home_lock:
+      home = self.home
+    if home is None:
+      self.hold_home_wifi()
+      return
+    self._join_stalled = True
+    try:
+      home.hold_autoconnect()  # stops the join this drive started by hand
+    except NetworkError as error:
+      self.log("wifi_home_hold_failed", error=str(error))
+
+  def _retry_home(self) -> None:
+    """When a hold runs out, join an allowed network by hand; wlan0 never hunts by itself during a drive."""
+    with self._home_lock:
+      home, self._home_retry = self.home, None
+    join = getattr(home, "drive_join", None)
+    if home is None or join is None:
+      self._release_home()
+      return
+    self._join_stalled = False
+    try:
+      prefs = self.join_policy()
+      parked_only = set(prefs.get("parkedOnly", ()))
+      pause = bool(prefs.get("pauseHotspot")) and self.hotspot is not None
+      outcome = join(lambda uuid: uuid not in parked_only,
+                     before=self._pause_hotspot if pause else lambda: True,
+                     after=self.hotspot.clear_pause if pause else lambda: None,
+                     cancelled=lambda: self._cancel.is_set() or self._join_stalled or self.home is not home)
+    except Exception as error:  # a join is optional; the car link must never depend on it
+      self.log("wifi_drive_join_failed", error=str(error) or type(error).__name__)
+      outcome = "failed"
+    shown = "stalled" if self._join_stalled else outcome
+    if shown != self._last_join:
+      self.log("wifi_drive_join", interface=self.fallback_interface, outcome=shown)
+    self._last_join = shown
+    with self._home_lock:
+      if self.home is not home or self._cancel.is_set():
+        return
+      if outcome == "joined" and not self._join_stalled:
+        self._home_holds = 0
+        return  # the next loss of this network arms the check again
+      if self._join_stalled:
+        after_s = min(HOME_RETRY_S * 2 ** min(self._home_holds, 5), HOME_RETRY_MAX_S)
+        self._home_holds += 1
+      else:
+        after_s = HOME_CHECK_S  # a refused network is skipped for a while, so the next one is tried soon
+      self._arm(after_s)
+
+  def _pause_hotspot(self) -> bool:
+    """Stand the Galaxy hotspot down and wait until its interface is gone; a join with it up can crash the radio."""
+    self.hotspot.request_pause(HOTSPOT_PAUSE_WAIT_S + 30.0)
+    deadline = time.monotonic() + HOTSPOT_PAUSE_WAIT_S
+    while Path(f"/sys/class/net/{self.hotspot.INTERFACE}").exists():
+      if time.monotonic() >= deadline or self._cancel.is_set():
+        self.log("wifi_drive_join_skipped", reason="hotspot_still_up")
+        return False
+      time.sleep(0.2)
+    return True
 
   def _release_home(self) -> None:
     with self._home_lock:
@@ -222,10 +304,16 @@ class DedicatedLease:
     self.lease = self.iface = None
     self._ensure()
 
+  def _acquire_lease(self, credentials, cancelled, **kwargs):
+    lease = self.lease
+    if lease is None:
+      raise DedicatedUnavailable("Android Auto Wi-Fi lease unavailable")
+    return lease.acquire(credentials, cancelled=cancelled, **kwargs)
+
   def acquire(self, credentials, cancelled: Callable[[], bool] = lambda: False, **kwargs):
     self._ensure()
     try:
-      local_ip = self.lease.acquire(credentials, cancelled=cancelled, **kwargs)
+      local_ip = self._acquire_lease(credentials, cancelled, **kwargs)
     except NetworkError as error:
       if self.legacy or cancelled():
         raise
@@ -240,7 +328,7 @@ class DedicatedLease:
         self.log("wifi_dedicated_reopen", error=str(error) or type(error).__name__)
         self._reopen()
         try:
-          local_ip = self.lease.acquire(credentials, cancelled=cancelled, **kwargs)
+          local_ip = self._acquire_lease(credentials, cancelled, **kwargs)
         except NetworkError as retry_error:
           if self.legacy or cancelled() or isinstance(retry_error, JoinTimeout):
             raise
@@ -253,7 +341,7 @@ class DedicatedLease:
       # aa0 itself failed; finish this same join on wlan0 rather than report a failure to the car.
       self._fall_back(error)
       self._ensure()
-      local_ip = self.lease.acquire(credentials, cancelled=cancelled, **kwargs)
+      local_ip = self._acquire_lease(credentials, cancelled, **kwargs)
       self.aa0_failed = not isinstance(error, DedicatedUnavailable)
       return local_ip
     if not self.legacy:
@@ -275,6 +363,8 @@ class DedicatedLease:
         retry, self._home_retry, self._home_holds = self._home_retry, None, 0
       if retry is not None:
         retry.cancel()
+      if self.hotspot is not None:
+        self.hotspot.clear_pause()
       self._release_home()
       if self.iface is not None:
         self.iface.close()

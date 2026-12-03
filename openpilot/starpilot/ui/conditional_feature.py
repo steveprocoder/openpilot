@@ -22,7 +22,7 @@ from openpilot.starpilot.conditional_mode.manual_saved import KEY as MANUAL_KEY,
 from openpilot.starpilot.conditional_mode.preferences import encode_preferences
 from openpilot.starpilot.conditional_mode.runtime_settings import experimental_available, read_mode_sources
 from openpilot.starpilot.conditional_mode.policy import ModeChoice
-from openpilot.starpilot.ui.feature_settings_state import FeatureRow, FeatureSettingsRequest
+from openpilot.starpilot.ui.feature_settings_state import SettingLevel, FeatureRow, FeatureSettingsRequest
 
 
 LABELS = {
@@ -33,11 +33,11 @@ LABELS = {
   "signal_lane_detection": "Signal lane detection", "signal_lane_width_m": "Signal lane width",
   "set_speed_margin_mps": "Set speed margin", "launch_assist": "Launch assist",
 }
-MODES = ("Chill", "Experimental", "Conditional Experimental", "Conditional Chill")
+MODES = ("Automatic", "Chill", "End to End")
 SIGNAL_LANE_FIELDS = frozenset(("signal_lane_detection", "signal_lane_width_m"))
 SIGNAL_LANE_HELP = {
   "signal_lane_detection": "Distinguish a turn from a lane change using the space beside your car. With this on, a turn signal requests " +
-                           "Experimental only when there is no adjacent lane.",
+                           "End to End only when there is no adjacent lane.",
   "signal_lane_width_m": "Minimum width of the space beside your car that counts as a lane, rather than a turn.",
 }
 MEDIA_LABELS = ("MODE press", "MODE long press", "MODE very long press",
@@ -137,6 +137,8 @@ class ConditionalFeature:
     return self._media_rows(document, safe, safe_readable, config_valid=valid)
 
   def rows(self, page: str, parked: bool) -> list[FeatureRow]:
+    if page == "conditional/ccm":
+      return []
     document, units, readable, valid_units, metric = self._source()
     allowed = self.owner.authority("preferences")
     repair_allowed = parked and self.owner.authority("parked_preferences")
@@ -162,18 +164,17 @@ class ConditionalFeature:
       (mode_document, mode_readable), (baseline, baseline_readable), (mode_safe, mode_safe_readable) = read_mode_sources(self.owner.params)
       mode_valid = (mode_readable and mode_document == document and baseline_readable and baseline in (None, b"0", b"1") and
                     mode_safe_readable and mode_safe in (None, b"0", b"1"))
-      choice = {"stock": "Experimental" if baseline == b"1" else "Chill",
-                "conditional_experimental": "Conditional Experimental", "conditional_chill": "Conditional Chill"}[preferences.mode.value]
+      choice = {"stock": "End to End" if baseline == b"1" else "Chill",
+                "conditional_experimental": "Automatic", "conditional_chill": "Automatic"}[preferences.mode.value]
       cp = self.owner.vehicle_params()
-      choices = MODES if choice == "Experimental" or experimental_available(cp) and mode_safe in (None, b"0") else tuple(
-        mode for mode in MODES if mode != "Experimental")
-      rows.append(FeatureRow(MODE, "Saved driving mode", choice if mode_valid else "Unavailable", document,
+      choices = MODES if choice == "End to End" or experimental_available(cp) and mode_safe in (None, b"0") else tuple(
+        mode for mode in MODES if mode != "End to End")
+      rows.append(FeatureRow(MODE, "Driving Mode", choice if mode_valid else "Unavailable", document,
                              choices if mode_valid else (), default_value=MODES[0], available=allowed and mode_valid,
-                             reason="Choose Chill, Experimental, or automatic switching from your saved conditions." if allowed and mode_valid else unavailable,
+                             reason="Automatic switches between Chill and End to End using your saved conditions." if allowed and mode_valid else unavailable,
                              vehicle_fingerprint=self.owner.vehicle_fingerprint(), capability=_mode_capability(cp),
                              dependencies=dependencies + (("ExperimentalMode", baseline), ("SafeMode", mode_safe))))
-      rows.append(FeatureRow("", "Experimental conditions", "Saved options", page="conditional/cem", available=True))
-      rows.append(FeatureRow("", "Chill conditions", "Saved options", page="conditional/ccm", available=True))
+      rows.append(FeatureRow("", "Automatic conditions", "Saved options", page="conditional/cem", available=True))
       if manual.status in ("invalid", "read_error"):
         rows.append(FeatureRow("", "Remembered manual choices", "Invalid" if manual.status == "invalid" else "Unavailable"))
       if manual.status == "invalid":
@@ -216,10 +217,12 @@ class ConditionalFeature:
                                unit=unit if valid_units else "",
                                available=allowed and valid_units, reason=SIGNAL_LANE_HELP.get(name, "") if allowed and valid_units else
                                "Invalid saved units" if not valid_units else unavailable,
-                               dependencies=dependencies, display_unit=unit if valid_units else ""))
+                               dependencies=dependencies, display_unit=unit if valid_units else "", level=SettingLevel.ADVANCED))
     return rows
 
   def apply(self, request: FeatureSettingsRequest) -> bool:
+    if request.key.startswith(PREFIX + "ccm:"):
+      return False
     if request.key.startswith(BUTTON_PREFIX):
       key = request.key.removeprefix(BUTTON_PREFIX)
       if key not in (*MEDIA_KEYS, *DISTANCE_KEYS) or not request.vehicle_fingerprint or request.capability is None:
@@ -249,7 +252,7 @@ class ConditionalFeature:
       def authorized_mode() -> bool:
         cp = self.owner.vehicle_params()
         return bool(self.owner.authority("preferences") and
-                    (request.value != "Experimental" or request.capability is not None and
+                    (request.value != "End to End" or request.capability is not None and
                      _mode_capability(cp) == request.capability and self.owner.vehicle_fingerprint() == request.capability[0] and
                      experimental_available(cp) and safe in (None, b"0")))
 
@@ -257,11 +260,11 @@ class ConditionalFeature:
         return False
       try:
         preferences = SavedPreferences() if document is None else decode_preferences(document)
-        value = "Stock" if request.value in ("Chill", "Experimental") else request.value
+        value = "Stock" if request.value in ("Chill", "End to End") else "Conditional Experimental"
         raw = edit(preferences, MODE, value, metric=units == b"1")
       except PreferenceError:
         return False
-      next_baseline = b"1" if request.value == "Experimental" else b"0" if request.value == "Chill" else baseline or b"0"
+      next_baseline = b"1" if request.value == "End to End" else b"0" if request.value == "Chill" else baseline or b"0"
       result = commit_mode(self.owner.params, raw, next_baseline, expected=document, expected_baseline=baseline,
                            expected_units=units, expected_safe=safe, authorized=authorized_mode)
       return result.committed and result.verified

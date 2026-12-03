@@ -1,4 +1,5 @@
-#pragma once
+#ifndef SAFETY_H
+#define SAFETY_H
 
 #include "opendbc/safety/helpers.h"
 #include "opendbc/safety/lateral.h"
@@ -33,6 +34,7 @@
 #include "opendbc/safety/modes/body.h"
 #include "opendbc/safety/modes/psa.h"
 #include "opendbc/safety/modes/byd.h"
+#include "opendbc/safety/modes/leapmotor.h"
 #include "opendbc/safety/modes/hyundai_canfd.h"
 
 uint32_t GET_BYTES_LE(const CANPacket_t *msg, int start, int len) {
@@ -366,6 +368,26 @@ int safety_fwd_packet_hook(const CANPacket_t *msg) {
   return destination_bus;
 }
 
+#if !defined(STM32F4) && (defined(ALLOW_DEBUG) || !defined(STM32H7))
+bool safety_uses_forward_transform(const CANPacket_t *msg) {
+#ifdef ALLOW_DEBUG
+  return (current_safety_mode == SAFETY_HYUNDAI_CANFD) && hyundai_kona_ccnc_feedback &&
+         ((msg->addr == 0xEAU) || (msg->addr == 0x1CFU)) && (msg->bus == 0U);
+#else
+  (void)msg;
+  return false;
+#endif
+}
+
+int safety_fwd_output_hook(const CANPacket_t *msg, CANPacket_t *output, bool *replaced) {
+  const int destination = safety_fwd_packet_hook(msg);
+  if ((destination >= 0) && (current_hooks->fwd_output != NULL)) {
+    current_hooks->fwd_output(msg, output, replaced);
+  }
+  return destination;
+}
+#endif
+
 // 1Hz safety function called by main. Now just a check for lagging safety messages
 void safety_tick(void) {
   const uint8_t MAX_MISSED_MSGS = 10U;
@@ -451,6 +473,7 @@ int set_safety_hooks(uint16_t mode, uint16_t param) {
     {SAFETY_HYUNDAI, &hyundai_hooks},
     {SAFETY_CHRYSLER, &chrysler_hooks},
     {SAFETY_SUBARU, &subaru_hooks},
+    {SAFETY_SUBARU_PREGLOBAL, &subaru_preglobal_hooks},
     {SAFETY_VOLKSWAGEN_MQB, &volkswagen_mqb_hooks},
     {SAFETY_VOLKSWAGEN_MEB, &volkswagen_meb_hooks},
     {SAFETY_NISSAN, &nissan_hooks},
@@ -469,7 +492,7 @@ int set_safety_hooks(uint16_t mode, uint16_t param) {
     {SAFETY_CHRYSLER_CUSW, &chrysler_cusw_hooks},
     {SAFETY_PSA, &psa_hooks},
     {SAFETY_BYD, &byd_hooks},
-    {SAFETY_SUBARU_PREGLOBAL, &subaru_preglobal_hooks},
+    {SAFETY_LEAPMOTOR, &leapmotor_hooks},
     {SAFETY_VOLKSWAGEN_MLB, &volkswagen_mlb_hooks},
     {SAFETY_VOLKSWAGEN_PQ, &volkswagen_pq_hooks},
     {SAFETY_ALLOUTPUT, &alloutput_hooks},
@@ -526,7 +549,15 @@ int set_safety_hooks(uint16_t mode, uint16_t param) {
   int hook_config_count = sizeof(safety_hook_registry) / sizeof(safety_hook_config);
   for (int i = 0; i < hook_config_count; i++) {
     if (safety_hook_registry[i].id == mode) {
-      if ((mode == SAFETY_VOLVO) && ((param > 2U) && (param != 5U))) {
+#ifndef ALLOW_DEBUG
+      if ((mode == SAFETY_SUBARU_PREGLOBAL) && (param != SUBARU_PG_OUTBACK_STOCK_ACC)) {
+        current_hooks = &nooutput_hooks;
+        current_safety_mode = SAFETY_NOOUTPUT;
+        current_safety_param = 0;
+        continue;
+      }
+#endif
+      if ((mode == SAFETY_VOLVO) && ((param > 2U) && (param != 5U) && (param != 8U))) {
         current_hooks = &nooutput_hooks;
         current_safety_mode = SAFETY_NOOUTPUT;
         current_safety_param = 0;
@@ -541,7 +572,7 @@ int set_safety_hooks(uint16_t mode, uint16_t param) {
         current_safety_param = 0;
         continue;
       }
-      if ((mode == SAFETY_TESLA) && (((param & ~(TESLA_HW1_FLAG | 257U)) != 0U) || ((param & TESLA_HW1_FLAG) && (param & 256U))) && !tesla_screen_param_valid(param)) {
+      if ((mode == SAFETY_TESLA) && (((param & ~(TESLA_HW1_FLAG | 257U)) != 0U) || ((param & TESLA_HW1_FLAG) && (param & 256U))) && !tesla_extended_param_valid(param)) {
         current_hooks = &nooutput_hooks;
         current_safety_mode = SAFETY_NOOUTPUT;
         current_safety_param = 0;
@@ -598,13 +629,18 @@ int ROUND(float val) {
   return val + ((val > 0.0) ? 0.5 : -0.5);
 }
 
+void enter_controls(void) {
+  controls_allowed = true;
+  heartbeat_engaged_mismatches = 0U;
+}
+
 void pcm_cruise_check(bool cruise_engaged) {
   // Enter controls on rising edge of stock ACC, exit controls if stock ACC disengages
   if (!cruise_engaged) {
     controls_allowed = false;
   }
   if (cruise_engaged && !cruise_engaged_prev) {
-    controls_allowed = true;
+    enter_controls();
   }
   cruise_engaged_prev = cruise_engaged;
 }
@@ -619,3 +655,5 @@ void speed_mismatch_check(const float speed_2) {
     controls_allowed = false;
   }
 }
+
+#endif  // SAFETY_H

@@ -112,7 +112,7 @@ def test_renderer_dispatches_each_widget_in_saved_order(profile, viewport):
   method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == '_ordered_widgets')
   namespace: dict[str, Any] = {'CLOCK_WIDGET': CLOCK_WIDGET, 'MODE_WIDGET': MODE_WIDGET, 'placement': placement, 'widget_order': widget_order,
                              'RAIL_WIDGETS': RAIL_WIDGETS, 'STOPPED_TIMER_WIDGET': STOPPED_TIMER_WIDGET,
-                             'render_rear_fog': lambda *args: seen.append('rear_fog'),
+                             'render_rear_fog': lambda *args: seen.append('rear_fog'), 'compact_wheel_warning': lambda state: False,
                'manual_slc_confirmation': lambda profile, state: False, 'AlertSize': NS(NONE='none', FULL='full'), 'CameraViewChoice': NS(NONE='none'),
                'rl': NS(Rectangle=lambda x, y, width, height: NS(x=x, y=y, width=width, height=height))}
   exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), 'exec'), namespace)
@@ -126,7 +126,6 @@ def test_renderer_dispatches_each_widget_in_saved_order(profile, viewport):
   view._clock = lambda *args: seen.append(CLOCK_WIDGET)
   view._weather = lambda *args: seen.append('weather')
   view._stopped_timer = lambda *args: seen.append(STOPPED_TIMER_WIDGET)
-  view._slc_actions = lambda *args: seen.append('speed_limit_actions')
   for attr, key in [('unified_speed', 'cruise_limits'), ('current_speed', 'current_speed'), ('cem_gauge', 'cem_gauge'),
                     ('steering_wheel', 'steering_wheel'), ('torque_bar', 'torque_bar')]:
     setattr(view, attr, NS(render=lambda *args, key=key: seen.append(key)))
@@ -143,13 +142,15 @@ def test_renderer_dispatches_each_widget_in_saved_order(profile, viewport):
     projection['widgetOrder'] = order
     document = projection_customization(projection, document)
     view.projection_exit_layer = lambda state: seen.append(CAR_EXIT)
+  view.navigation = NS(render=lambda *args: seen.append('nav_card'))
   if profile == 'large':
     view.map_layer = lambda *args: seen.append('nav_map')
-    view.navigation = NS(render=lambda *args: seen.append('nav_card'))
     view.navigation_favorites = NS(render=lambda key, state: seen.append(key))
     view.projection_exit_layer = lambda state: seen.append(CAR_EXIT)
     view.now_playing = NS(render=lambda state: seen.append('now_playing'))
     view.jetlink_status = NS(render=lambda state: seen.append('jetlink_status'))
+    view.network_signal = NS(render=lambda state: seen.append('network_signal'))
+    view.uniden = NS(render=lambda state: seen.append('uniden_alerts'))
   document['widgetOrder'] = {profile: order}
   state = NS(customization=document, camera_available=True, viewport_width=1860, alert=NS(size='none'), stopped_duration_s=65,
              appearance=NS(camera_view='road'))
@@ -167,7 +168,6 @@ def test_renderer_dispatches_each_widget_in_saved_order(profile, viewport):
   state.alert.size = 'full'
   namespace['_ordered_widgets'](view, NS(x=30, y=30, width=1800, height=1020), state)
   assert 'steering_wheel' not in seen
-  assert 'speed_limit_actions' not in seen
   assert 'cem_gauge' not in seen
   assert 'torque_bar' not in seen
   assert STOPPED_TIMER_WIDGET not in seen

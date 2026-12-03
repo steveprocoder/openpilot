@@ -273,7 +273,8 @@ def _reader_geometry_key(model):
 
 
 class LaneCenteringController:
-  def __init__(self, *, body: BodyDimensions | None = None, body_required: bool = False) -> None:
+  def __init__(self, *, body: BodyDimensions | None = None, body_required: bool = False,
+               damp_centered_highway: bool = False) -> None:
     self._correction = 0.0
     self._position_trim = 0.0
     self._position_age = 0.0
@@ -283,6 +284,7 @@ class LaneCenteringController:
     self._tracker = SingleLineTracker()
     self._body = body
     self._body_required = body_required
+    self._damp_centered_highway = damp_centered_highway
     self._clearance_observation = None
 
   def reset(self) -> None:
@@ -308,7 +310,7 @@ class LaneCenteringController:
       source = self._clearance_observation
       measured = _finite_number(source.measured_curvature) if source is not None else None
       delay = _finite_number(source.lateral_delay_s) if source is not None else None
-      guarded = (0. if measured is None or delay is None else
+      guarded = (0. if source is None or measured is None or delay is None else
                  limit_correction(source.model, base, self._correction, measured, source.speed_mps, delay, self._body))
       if guarded != self._correction:
         self._position_trim *= abs(guarded / self._correction)
@@ -434,15 +436,19 @@ class LaneCenteringController:
       spacing = (self._tracker.width * .5 if self._tracker.side is None and self._tracker.width is not None
                  else self._tracker.spacing)
       if spacing is not None and self._tracker.path is not None:
-        near = _at(self._tracker.path, 0.)
+        near_x = min(.5, max(0., self._tracker.path[0][0]))
+        near = _at(self._tracker.path, near_x)
         if near is not None:
           bound = min(MAX_OFFSET, max(0., spacing - MIN_CENTER_TO_LINE))
           position_error = near + clip_scalar(offset, -bound, bound)
-          self._position_age = self._position_age + dt if abs(position_error) > POSITION_ACQUIRE_ERROR or self._position_trim != 0. else 0.
+          indices = (1, 2) if self._tracker.side is None else (self._tracker.side + 1,)
+          line_std = max(float(observation.model.laneLineStds[i]) for i in indices)
+          acquire_error = max(CENTER_ERROR_DEADBAND, min(POSITION_ACQUIRE_ERROR, 2. * line_std))
+          self._position_age = self._position_age + dt if abs(position_error) > acquire_error or self._position_trim != 0. else 0.
           error = math.copysign(max(0., abs(position_error) - CENTER_ERROR_DEADBAND), position_error)
           unattenuated = raw_correction(observation.model, speed, offset, 0., _paths=paths, _single_target=tracked.y)
           weight = 1. if unattenuated == 0. else abs(raw / unattenuated) if unattenuated is not None else 0.
-          if weight == 0.:
+          if weight == 0. or raw * error < 0. or raw * self._position_trim < 0.:
             self._position_trim = 0.
             self._position_age = 0.
           delayed = next(((command, nominal) for stamp, command, nominal in reversed(self._command_history)
@@ -454,6 +460,10 @@ class LaneCenteringController:
             limit = MAX_CORRECTION * speed * speed
             rate = clip_scalar(error * POSITION_GAIN * weight * strength / STRENGTH_BASELINE, -POSITION_MAX_JERK, POSITION_MAX_JERK)
             self._position_trim = clip_scalar(self._position_trim + rate * dt, -limit, limit)
+          if self._damp_centered_highway and self._tracker.side is None:
+            highway = clip_scalar((speed - 18.0) / 3.0, 0.0, 1.0)
+            centered = clip_scalar((0.32 - abs(position_error)) / 0.14, 0.0, 1.0)
+            target *= 1.0 - 0.75 * highway * centered
           target = clip_scalar(target + self._position_trim / speed / speed, -MAX_CORRECTION, MAX_CORRECTION)
         else:
           self._position_trim = 0.

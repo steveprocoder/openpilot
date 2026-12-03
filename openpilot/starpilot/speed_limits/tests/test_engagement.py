@@ -83,6 +83,53 @@ def engage(instance, *, now=START + 10_000_000):
   return cs
 
 
+@pytest.mark.parametrize('gesture,match,limit,delay,gas_at_set,expected', [
+  ('decelCruise', True, 50., 80_000_000, False, 50.),
+  ('decelCruise', False, 50., 80_000_000, False, 60.),
+  ('accelCruise', True, 50., 80_000_000, False, 60.),
+  ('accelCruise', True, 70., 80_000_000, False, 60.),
+  ('decelCruise', False, 70., 80_000_000, False, 60.),
+  ('decelCruise', True, 70., 80_000_000, False, 70.),
+  ('decelCruise', True, 20., 80_000_000, False, 60.),
+  ('decelCruise', True, 50., 550_000_000, False, 60.),
+  ('decelCruise', True, 50., 100_000_000, True, 50.),
+  ('decelCruise', True, 50., 550_000_000, True, 60.),
+  ('accelCruise', True, 50., 100_000_000, True, 60.),
+  ('decelCruise', True, 70., 100_000_000, True, 70.),
+])
+def test_redneck_set_matching_initializes_software_set_and_preserves_resume(gesture, match, limit, delay, gas_at_set, expected):
+  from opendbc.car.hyundai.interface import CarInterface
+  from opendbc.car.hyundai.software_cruise import prepare
+  from opendbc.car.hyundai.values import CAR
+  from openpilot.starpilot.car.hyundai.redneck_cruise import RedneckCruise
+
+  _, sm, _ = drive(metric=True, limit=limit, offset=0.)
+  cp = prepare(CarInterface.get_non_essential_params(CAR.HYUNDAI_KONA_NON_SCC), True)
+  instance = owner(sm, cp, metric=True, match=match)
+  instance.redneck_cruise = RedneckCruise(cp, SimpleNamespace(redneckCruiseAvailable=True, pcmCruiseSpeed=False))
+  sm.seen, sm.recv_time = dict(sm.valid), {}
+
+  def step(now, *, enabled, stock_speed, buttons=(), gas=False):
+    sm.advance(now)
+    sm.recv_time['carControl'] = now / 1e9
+    sm['carControl'].enabled = enabled
+    cs = car.CarState(canValid=True, vEgo=15., gearShifter='drive', gasPressed=gas, buttonEvents=list(buttons),
+      cruiseState={'available': True, 'enabled': enabled, 'speed': stock_speed / 3.6, 'speedCluster': stock_speed / 3.6})
+    with patch.object(card.time, 'monotonic_ns', return_value=now), patch.object(cruise, 'monotonic_ns', return_value=now):
+      instance.update_cruise_speed(cs)
+    instance.CS_prev = cs
+    instance.CC_prev = car.CarControl(enabled=enabled)
+    return instance.v_cruise_helper.v_cruise_kph
+
+  step(START, enabled=False, stock_speed=0., gas=gas_at_set, buttons=({'type': gesture, 'pressed': True},))
+  assert step(START + 20_000_000, enabled=True, stock_speed=0., gas=gas_at_set) == cruise.V_CRUISE_UNSET
+  if gas_at_set:
+    assert step(START + 40_000_000, enabled=True, stock_speed=60., gas=True) == pytest.approx(60.)
+  assert step(START + delay, enabled=True, stock_speed=60.) == pytest.approx(expected)
+  assert step(START + delay + 20_000_000, enabled=True, stock_speed=60.) == pytest.approx(expected)
+  assert not sm['carControl'].longActive and not cp.openpilotLongitudinalControl
+
+
 def receipt(instance, *, now=START + 10_000_000, event_id=1):
   kind, state, previous, selected, observed = instance.slc_receipts[-1]
   return CruiseEvent(event_id, observed, previous, selected, 'decel', instance.slc_producer_session, now,

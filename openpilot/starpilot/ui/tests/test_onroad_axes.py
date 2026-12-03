@@ -2,17 +2,21 @@
 
 from dataclasses import replace
 from datetime import datetime
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
 from openpilot.starpilot.ui.raylib import rl
 
+from openpilot.starpilot.conditional_mode.policy import ModeChoice
+from openpilot.starpilot.conditional_mode.preferences import SavedPreferences, encode_preferences
 from openpilot.starpilot.ui import onroad
 from openpilot.starpilot.ui.onroad import axis_status_color, clock_text, driving_mode_description
 from openpilot.starpilot.ui.onroad_customization import MODE_WIDGET
-from openpilot.starpilot.ui.onroad_compact_widgets import CompactHudRenderer
+from openpilot.starpilot.ui.onroad_compact_widgets import CompactHudRenderer, MiciSidebarWidgets
 from openpilot.starpilot.ui.onroad_large_widgets import UnifiedSpeedWidget
 from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert, OnroadInput
 from openpilot.starpilot.ui.onroad_torque import TorqueBarWidget
@@ -20,7 +24,7 @@ from openpilot.starpilot.ui.presentation import Profile
 from openpilot.starpilot.ui.preview_shell import reference_onroad
 from openpilot.starpilot.ui.runtime_snapshot import RuntimeSnapshotAdapter
 from openpilot.starpilot.ui.shell import ShellMode
-from openpilot.starpilot.ui.tests.test_runtime_snapshot import NOW, ui_fake
+from openpilot.starpilot.ui.tests.test_runtime_snapshot import NOW, vehicle_ui
 from openpilot.starpilot.ui.tests.test_onroad_torque_draw import record_gpu
 
 
@@ -34,8 +38,8 @@ class TestOnroadAxes(unittest.TestCase):
       self.enterContext(patch('openpilot.starpilot.ui.speed_limit_widget.rl.' + name, new_callable=Mock))
     for name in ('circle', 'arrow', 'outline', 'button'):
       self.enterContext(patch('openpilot.starpilot.ui.speed_limit_shapes.SpeedLimitShapes.' + name, new_callable=Mock))
-    self.ui = ui_fake()
-    self.ui.CP = NS(carFingerprint='', openpilotLongitudinalControl=True, pcmCruise=False)
+    self.ui = vehicle_ui(self.enterContext(TemporaryDirectory()),
+                         carFingerprint='', openpilotLongitudinalControl=True, pcmCruise=False)
     car = self.ui.sm["carState"]
     car.canValid = True
     car.canTimeout = False
@@ -54,6 +58,19 @@ class TestOnroadAxes(unittest.TestCase):
     from openpilot.starpilot.aol.wire import IntentState, encode_intent
     intent = IntentState('card-ui', 1, NOW, NOW, NOW + 200_000_000, False, True, False, True, armed)
     self.ui.sm.put('aolIntentWire', encode_intent(replace(intent, **changes)))
+
+  def test_older_bolt_pedal_in_drive_displays_lateral_without_speed_control(self):
+    from opendbc.car.gm.tests.test_bolt_pedal import params
+    from opendbc.car.gm.values import CAR
+
+    for candidate in (CAR.CHEVROLET_BOLT_CC_2017, CAR.CHEVROLET_BOLT_CC_2018_2021, CAR.CHEVROLET_BOLT_CC_2022_2023):
+      self.ui.CP = params(candidate, pedal=True)
+      for gear in ('drive', 'low'):
+        with self.subTest(candidate=candidate, gear=gear):
+          self.ui.sm['carState'].gearShifter = gear
+          state = self.state(True, True)
+          self.assertTrue(state.lateral_active)
+          self.assertEqual(state.longitudinal_active, gear == 'low' or candidate == CAR.CHEVROLET_BOLT_CC_2022_2023)
 
   def test_armed_latch_keeps_intent_but_not_active_color_when_steering_pauses(self):
     self.ui.aol_runtime = True
@@ -94,6 +111,38 @@ class TestOnroadAxes(unittest.TestCase):
       setattr(car, field, old)
     self.publish_latch(False)
     self.assertFalse(self.state(False, False).aol_armed_at_stop)
+
+  def test_legacy_2025_armed_stop_covers_creep_threshold_and_manumatic(self):
+    self.ui.aol_runtime = True
+    self.ui.CP.brand = 'subaru'
+    self.ui.CP.minSteerSpeed = 0.0
+    car = self.ui.sm['carState']
+    car.steerFaultTemporary = car.steerFaultPermanent = car.accFaulted = False
+    self.publish_latch()
+    for fingerprint in ('SUBARU_LEGACY_2025', 'SUBARU_IMPREZA_2025', 'SUBARU_CROSSTREK_2025'):
+      self.ui.CP.carFingerprint = fingerprint
+      for gear in ('drive', 'manumatic'):
+        car.gearShifter = gear
+        car.standstill = False
+        for speed, expected_stop in ((0.0, True), (0.2, True), (0.3, True), (0.35, False)):
+          car.vEgo = speed
+          with self.subTest(fingerprint=fingerprint, gear=gear, speed=speed):
+            st = self.state(False, False)
+            self.assertEqual(st.aol_armed_at_stop, expected_stop)
+            expected_color = (10, 100, 98, 255) if expected_stop else (18, 40, 57, 255)
+            self.assertEqual(rgba(axis_status_color(st)), expected_color)
+
+    self.ui.CP.carFingerprint = 'SUBARU_OUTBACK_2023'
+    for gear, standstill, speed, expected_stop in (
+      ('drive', False, 0.2, False),
+      ('manumatic', True, 0.0, False),
+      ('drive', True, 0.0, True),
+    ):
+      car.gearShifter = gear
+      car.standstill = standstill
+      car.vEgo = speed
+      with self.subTest(car='SUBARU_OUTBACK_2023', gear=gear, standstill=standstill, speed=speed):
+        self.assertEqual(self.state(False, False).aol_armed_at_stop, expected_stop)
 
   def test_missing_model_cannot_show_armed_aol_as_active_steering(self):
     self.ui.aol_runtime = True
@@ -277,7 +326,6 @@ class TestOnroadAxes(unittest.TestCase):
     self.assertTrue(self.state(True, False).longitudinal_overridden)
 
   def test_traffic_returns_after_conditional_stop_without_changing_intent(self):
-    from openpilot.starpilot.conditional_mode.policy import ModeChoice
     from openpilot.starpilot.ui.conditional_status import ConditionalDisplay
 
     traffic = replace(self.state(True, True), traffic_mode=True)
@@ -290,12 +338,121 @@ class TestOnroadAxes(unittest.TestCase):
       self.assertTrue(traffic.traffic_mode)
     self.assertEqual(rgba(axis_status_color(replace(stopping, longitudinal_overridden=True))), (145, 155, 149, 255))
 
-  def test_experimental_border_requires_active_combined_axes(self):
-    combined = replace(self.state(True, True), experimental_enabled=True)
-    self.assertEqual(rgba(axis_status_color(combined)), (218, 111, 37, 255))
+  def test_end_to_end_border_changes_when_slowing(self):
+    # These manual ExperimentalMode projections use the explicitly selected stock family.
+    self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.STOCK))), block=True)
+    self.ui.sm['selfdriveState'].experimentalMode = True
+    combined = self.state(True, True)
+    self.assertEqual(rgba(axis_status_color(combined)), (22, 127, 64, 255))
+    self.ui.sm.put('longitudinalPlan', NS(aTarget=-0.5, hasLead=True, shouldStop=False, longitudinalPlanSource='lead0'))
+    slowing = self.state(True, True)
+    self.assertEqual(slowing.e2e_slowdown, 'Lead vehicle')
+    self.assertEqual(driving_mode_description(slowing), 'E2E · Lead vehicle')
+    from openpilot.starpilot.ui.onroad_cem_gauge import IndicatorType, gauge_data
+    gauge = gauge_data(slowing)
+    assert gauge is not None
+    self.assertEqual(gauge.indicator_type, IndicatorType.LEAD)
+    self.assertEqual(rgba(axis_status_color(slowing)), (218, 111, 37, 255))
     self.assertEqual(rgba(axis_status_color(replace(combined, longitudinal_active=False))), (10, 186, 181, 255))
     self.assertEqual(rgba(axis_status_color(replace(combined, lateral_active=False))), (255, 105, 180, 255))
     self.assertEqual(rgba(axis_status_color(replace(combined, lateral_active=False, longitudinal_active=False))), (18, 40, 57, 255))
+
+  def test_end_to_end_cruise_reduction_does_not_color_the_border(self):
+    self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.STOCK))), block=True)
+    self.ui.sm['selfdriveState'].experimentalMode = True
+    car = self.ui.sm['carState']
+    self.ui.sm['slcState'].hasCeiling = False
+    car.vEgo, car.vCruise = 31.0, 97.0
+    plan = NS(aTarget=-0.6, hasLead=False, shouldStop=False, longitudinalPlanSource='cruise')
+    self.ui.sm.put('longitudinalPlan', plan)
+    self.assertEqual(rgba(axis_status_color(self.state(True, True))), (22, 127, 64, 255))
+    plan.longitudinalPlanSource = 'e2e'
+    self.assertEqual(rgba(axis_status_color(self.state(True, True))), (218, 111, 37, 255))
+    plan.longitudinalPlanSource = 'cruise'
+    plan.shouldStop = True
+    self.assertEqual(self.state(True, True).e2e_slowdown, 'Stopping')
+    plan.shouldStop = False
+    car.vEgo = 19.0
+    self.assertEqual(self.state(True, True).e2e_slowdown, 'Slowing')
+    self.ui.sm['deviceState'].startedMonoTime = NOW - 2_000_000_000
+    plan.modelMonoTime = NOW - 10_000_000
+    companion = NS(version=1, driveStartMonoTime=NOW - 2_000_000_000, forceStopEpisodeMonoTime=NOW - 20_000_000,
+                   forceStopBraking=False, forceStopHolding=False, modelMonoTime=plan.modelMonoTime, sourcePlanMonoTime=NOW)
+    self.ui.sm.put('starpilotLongitudinalPlan', companion)
+    self.assertEqual(self.state(True, True).e2e_slowdown, 'Stopping')
+    companion.sourcePlanMonoTime -= 1
+    self.assertEqual(self.state(True, True).e2e_slowdown, 'Slowing')
+
+  def test_end_to_end_sidebar_previews_slowdown_without_longitudinal_engagement(self):
+    self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.STOCK))), block=True)
+    sm = self.ui.sm
+    sm['selfdriveState'].experimentalMode = True
+    sm['selfdriveState'].enabled = False
+    sidebar = MiciSidebarWidgets(Mock())
+    center = rl.Rectangle(476, 80, 60, 80)
+    for stop, target, source, plan_stamp, expected in (
+      (True, -0.12, 'cruise', NOW, '_stop_icon'),
+      (False, -0.25, 'e2e', NOW, '_slowdown_icon'),
+      (False, -0.12, 'lead0', NOW, '_lead_icon'),
+      (False, -0.12, 'lead0', NOW - 1, '_chill_icon'),
+      (False, -0.12, 'cruise', NOW, '_chill_icon'),
+    ):
+      with self.subTest(stop=stop, target=target, source=source, plan_stamp=plan_stamp):
+        sm.put('modelV2', NS(action=NS(shouldStop=stop, desiredAcceleration=target)))
+        sm.put('longitudinalPlan', NS(aTarget=-0.8, hasLead=source == 'lead0', shouldStop=False,
+                                      longitudinalPlanSource=source, modelMonoTime=plan_stamp))
+        for lateral in (True, False):
+          state = self.state(lateral, False)
+          self.assertFalse(state.longitudinal_active)
+          self.assertIsNone(state.e2e_slowdown)
+          self.assertEqual(rgba(axis_status_color(state)), (10, 186, 181, 255) if lateral else (18, 40, 57, 255))
+          with patch.multiple(sidebar, **{name: Mock() for name in ('_stop_icon', '_slowdown_icon', '_lead_icon',
+                                                                    '_curve_icon', '_chill_icon', '_speed_icon')}):
+            sidebar._conditional(center, state)
+            getattr(sidebar, expected).assert_called_once_with(center)
+            sidebar._speed_icon.assert_not_called()
+            if expected == '_slowdown_icon':
+              sidebar._conditional(center, replace(state, alert=OnroadAlert(size=AlertSize.FULL)))
+              sidebar._slowdown_icon.assert_called_once_with(center)
+    sm.put('modelV2', NS(action=NS(shouldStop=True, desiredAcceleration=-0.5)))
+    sm.valid['modelV2'] = False
+    self.assertIsNone(self.state(True, False).e2e_preview_slowdown)
+    sm.valid['modelV2'] = True
+    sm['selfdriveState'].experimentalMode = False
+    self.assertIsNone(self.state(True, False).e2e_preview_slowdown)
+
+  def test_end_to_end_sidebar_uses_the_active_slowdown_reason(self):
+    self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.STOCK))), block=True)
+    self.ui.sm['selfdriveState'].experimentalMode = True
+    self.ui.sm['carState'].vEgo, self.ui.sm['carState'].vCruise = 31.0, 97.0
+    self.ui.sm['slcState'].hasCeiling = False
+    sidebar = MiciSidebarWidgets(Mock())
+    center = rl.Rectangle(476, 80, 60, 80)
+    for source, accel, stop, expected in (
+      ('cruise', 0.0, False, '_chill_icon'),
+      ('cruise', -1.0, False, '_chill_icon'),
+      ('e2e', -0.24, False, '_slowdown_icon'),
+      ('e2e', -0.9, True, '_stop_icon'),
+      ('lead0', -0.5, False, '_lead_icon'),
+    ):
+      with self.subTest(source=source, accel=accel, stop=stop):
+        self.ui.sm.put('longitudinalPlan', NS(aTarget=accel, hasLead=source == 'lead0', shouldStop=stop,
+                                              longitudinalPlanSource=source))
+        icons = {name: Mock() for name in ('_chill_icon', '_slowdown_icon', '_stop_icon',
+                                           '_lead_icon', '_curve_icon', '_speed_icon', '_active_icon')}
+        with patch.multiple(sidebar, **icons):
+          state = self.state(True, True)
+          sidebar._conditional(center, state)
+          icons[expected].assert_called_once_with(center)
+          for name, icon in icons.items():
+            if name != expected:
+              icon.assert_not_called()
+          if expected == '_slowdown_icon':
+            self.assertEqual(state.e2e_slowdown, 'Slowing')
+            self.assertEqual(rgba(axis_status_color(state)), (218, 111, 37, 255))
+            sidebar._conditional(center, replace(state, alert=OnroadAlert(size=AlertSize.FULL)))
+            icons['_chill_icon'].assert_called_once_with(center)
+            icons[expected].assert_called_once()
 
   def test_both_profile_compositions_use_axis_border_and_fixtures_remain_combined(self):
     engaged_fixture = reference_onroad("onroad_engaged_no_camera")
@@ -358,19 +515,24 @@ class TestOnroadAxes(unittest.TestCase):
                patch.object(onroad, "render_corner_hint"), \
                patch.object(view, "_slc_actions"):
             view.render(state)
+            stock_width = 30 if profile == Profile.LARGE else 8
+            self.assertEqual(border.call_args.args[-2], stock_width)
+            view.render(replace(state, customization={**state.customization, "borderWidth": 50}))
+            self.assertEqual(border.call_args.args[-2], stock_width // 2)
           expected = compact_color if profile == Profile.COMPACT else rgba(axis_status_color(state))
           self.assertEqual(rgba(border.call_args.args[-1]), expected)
           if alert.size == AlertSize.NONE:
             self.assertIn(driving_mode_description(state), [call.args[0] for call in view.fonts.draw.call_args_list])
 
   def test_driving_mode_text_uses_active_axes_and_effective_mode(self):
-    from openpilot.starpilot.conditional_mode.policy import ModeChoice
+    # These manual ExperimentalMode projections use the explicitly selected stock family.
+    self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.STOCK))), block=True)
     from openpilot.starpilot.ui.conditional_status import ConditionalDisplay
 
     base = self.state(True, True)
     for changes, expected in [
       ({}, 'ACC - Chill'),
-      ({'experimental_enabled': True}, 'ACC - Experimental'),
+      ({'experimental_enabled': True}, 'ACC - End to End'),
       ({'longitudinal_active': False}, 'Always On Lateral'),
       ({'lateral_active': False}, 'ACC - Chill'),
       ({'switchback_mode': True, 'traffic_mode': True}, 'Switchback Mode'),
@@ -385,7 +547,7 @@ class TestOnroadAxes(unittest.TestCase):
         self.assertEqual(driving_mode_description(replace(base, **changes)), expected)
     stop = ConditionalDisplay(ModeChoice.CEM, True, 'cem_stop', 8, 'test', 1)
     chill = replace(stop, effective_experimental=False, reason='manual_chill')
-    self.assertEqual(driving_mode_description(replace(base, conditional_effective=stop)), 'ACC - Experimental')
+    self.assertEqual(driving_mode_description(replace(base, conditional_effective=stop)), 'ACC - End to End')
     self.assertEqual(driving_mode_description(replace(base, experimental_enabled=True, conditional_effective=chill)), 'ACC - Chill')
     self.assertEqual(driving_mode_description(replace(base, traffic_mode=True, conditional_effective=stop)), 'Traffic Mode')
 
@@ -405,7 +567,8 @@ class TestOnroadAxes(unittest.TestCase):
         view.fonts.draw.assert_not_called()
 
   def test_stock_cruise_is_distinct_from_system_long_and_lateral(self):
-    self.ui.CP = NS(carFingerprint='', openpilotLongitudinalControl=False, pcmCruise=True)
+    self.ui.CP.openpilotLongitudinalControl = False
+    self.ui.CP.pcmCruise = True
     self.ui.sm["carState"].cruiseState.enabled = True
     state = self.state(False, False)
     self.assertTrue(state.stock_cruise_active)

@@ -1,4 +1,5 @@
-#pragma once
+#ifndef BOARD_MAIN_COMMS_H
+#define BOARD_MAIN_COMMS_H
 #include "opendbc/safety/modes/tesla_preap_pedal_transport.h"
 
 static bool panda_ignition_line(void) {
@@ -107,6 +108,9 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
     // Older firmware returns no matching packet, so the host fails closed.
     case 0xd5:
       {
+        #ifdef STM32H7
+        mpu_safety_open();
+        #endif
         aol_safety_health_t status = {
           .magic = AOL_SAFETY_PROTOCOL_MAGIC,
           .version = AOL_SAFETY_PROTOCOL_VERSION,
@@ -116,6 +120,9 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
           .safety_param = current_safety_param,
           .capability_flags = (aol_policy != NULL) ? (0x1U | (aol_optional_release_capable ? 0x2U : 0U)) : 0U,
         };
+        #ifdef STM32H7
+        mpu_safety_close();
+        #endif
         for (unsigned int i = 0U; i < sizeof(status); i++) {
           resp[i] = ((uint8_t *)&status)[i];
         }
@@ -303,10 +310,12 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       }
       break;
     // **** 0xe5: set CAN loopback (for testing)
+    #ifdef ALLOW_DEBUG
     case 0xe5:
       can_loopback = req->param1 > 0U;
       can_init_all();
       break;
+    #endif
     // **** 0xe6: set custom clock source period and pulse length
     case 0xe6:
       clock_source_set_timer_params(req->param1, req->param2);
@@ -435,7 +444,13 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
     // A separate short-lived axis request leaves the legacy heartbeat protocol
     // unchanged for every car without the exact Honda AOL safety parameter.
     case 0xf5:
+      #ifdef STM32H7
+      mpu_safety_open();
+      #endif
       aol_set_host_request((uint8_t)req->param1);
+      #ifdef STM32H7
+      mpu_safety_close();
+      #endif
       break;
     // **** 0xf9: set CAN FD data bitrate
     case 0xf9:
@@ -464,3 +479,5 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
   }
   return resp_len;
 }
+
+#endif  // BOARD_MAIN_COMMS_H

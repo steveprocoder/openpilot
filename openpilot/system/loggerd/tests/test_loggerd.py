@@ -120,6 +120,10 @@ class TestLoggerd(OpenpilotTestCase):
       (VisionStreamType.VISION_STREAM_WIDE_ROAD, frame_spec, "wideRoadCameraState"),
     ]
 
+    # set env before start_listener(), its thread calls getenv() which races with setenv()
+    os.environ["LOGGERD_TEST"] = "1"
+    os.environ["LOGGERD_SEGMENT_LENGTH"] = str(segment_length)
+
     sm = messaging.SubMaster(["narrowRoadEncodeData"])
     pm = messaging.PubMaster([s for _, _, s in streams] + ["rawAudioData"])
     vipc_server = VisionIpcServer("camerad")
@@ -127,8 +131,6 @@ class TestLoggerd(OpenpilotTestCase):
       vipc_server.create_buffers_with_sizes(stream_type, 40, *(frame_spec))
     vipc_server.start_listener()
 
-    os.environ["LOGGERD_TEST"] = "1"
-    os.environ["LOGGERD_SEGMENT_LENGTH"] = str(segment_length)
     managed_processes["loggerd"].start()
     managed_processes["encoderd"].start()
     assert pm.wait_for_readers_to_update("narrowRoadCameraState", timeout=5, dt=0.001)
@@ -159,7 +161,8 @@ class TestLoggerd(OpenpilotTestCase):
     managed_processes["loggerd"].stop()
     managed_processes["encoderd"].stop()
 
-  def test_init_data_values(self):
+  @parameterized.expand([(False,), (True,)])
+  def test_init_data_values(self, safe_mode):
     os.environ["CLEAN"] = random.choice(["0", "1"])
 
     dongle  = ''.join(random.choice(string.printable) for n in range(random.randint(1, 100)))
@@ -175,6 +178,7 @@ class TestLoggerd(OpenpilotTestCase):
     for k, _, v in fake_params:
       params.put(k, v, block=True)
     params.put("AccessToken", "abc", block=True)
+    params.put_bool("SafeMode", safe_mode, block=True)
 
     lr = list(LogReader(str(self._gen_bootlog())))
     initData = lr[0].initData
@@ -191,8 +195,9 @@ class TestLoggerd(OpenpilotTestCase):
 
     # check params
     logged_params = {entry.key: entry.value for entry in initData.params.entries}
-    expected_params = {k for k, _, __ in fake_params} | {'AccessToken', 'BootCount'}
+    expected_params = {k for k, _, __ in fake_params} | {'AccessToken', 'BootCount', 'SafeMode'}
     assert set(logged_params.keys()) == expected_params, set(logged_params.keys()) ^ expected_params
+    assert logged_params['SafeMode'] == (b'1' if safe_mode else b'0')
     assert logged_params['AccessToken'] == b'', f"DONT_LOG param value was logged: {repr(logged_params['AccessToken'])}"
     for param_key, initData_key, v in fake_params:
       assert getattr(initData, initData_key) == v
@@ -253,6 +258,8 @@ class TestLoggerd(OpenpilotTestCase):
     # next one should increment by one
     bl1 = re.match(RE.LOG_ID_V2, bootlog_path.name)
     bl2 = re.match(RE.LOG_ID_V2, self._gen_bootlog().name)
+    assert bl1 is not None
+    assert bl2 is not None
     assert bl1.group('uid') != bl2.group('uid')
     assert int(bl1.group('count')) == 0 and int(bl2.group('count')) == 1
 

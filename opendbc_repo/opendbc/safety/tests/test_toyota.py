@@ -9,6 +9,7 @@ import sys
 
 from opendbc.car.toyota.values import ToyotaSafetyFlags
 from opendbc.car.structs import CarParams
+from opendbc.safety import ALTERNATIVE_EXPERIENCE
 from opendbc.safety.tests.libsafety import libsafety_py
 import opendbc.safety.tests.common as common
 
@@ -207,6 +208,14 @@ class TestToyotaSafetyBase(common.CarSafetyTest, common.LongitudinalAccelSafetyT
 
     msg = self._speed_msg(0, quality_flag=False)
     self.assertFalse(self._rx(msg))
+    for wheel in ('FR', 'FL', 'RR', 'RL'):
+      with self.subTest(wheel=wheel):
+        self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
+        self.assertTrue(self._rx(self._speed_msg(0)))
+        self.safety.set_controls_allowed(True)
+        fault = self.packer.make_can_msg_safety('WHEEL_SPEEDS', 0, {'WHEEL_SPEED_%s_FAULT' % wheel: 1})
+        self.assertFalse(self._rx(fault))
+        self.assertFalse(self.safety.get_controls_allowed())
 
   def test_vehicle_speed_measurements(self):
     # OVERRIDDEN: 72.22_ is the max speed in m/s
@@ -564,6 +573,47 @@ class TestToyotaHighlanderAol(unittest.TestCase):
     self.assertTrue(self.safety.safety_rx_hook(self.packer.make_can_msg_safety("EPS_STATUS", 0, {"LKA_STATE": eps})))
     self.safety.aol_set_host_request(3)
 
+  def test_enhanced_bsm_diagnostics_require_scoped_fresh_and_paced_session(self):
+    left = 0x41
+    right = 0x42
+
+    def send(side, command):
+      return self.safety.safety_tx_hook(common.make_msg(0, 0x750, dat=bytes((side, 2, *command, 0, 0, 0, 0))))
+
+    start = (0x10, 0x60)
+    poll = (0x21, 0x69)
+    stop = (0x10, 0x01)
+
+    self.init(ae=32)
+    self.physical()
+    self.assertFalse(send(left, start))
+    self.init(ae=32 | ALTERNATIVE_EXPERIENCE.TOYOTA_ENHANCED_BSM)
+    self.assertFalse(send(left, start))
+    self.physical()
+    self.assertEqual(self.safety.aol_get_permission_mask(), 1)
+    speed = {f"WHEEL_SPEED_{wheel}": 36 for wheel in ("FL", "FR", "RL", "RR")}
+    self.assertTrue(self.safety.safety_rx_hook(self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, speed)))
+    self.assertTrue(send(left, start))
+    self.assertFalse(send(left, start))
+    self.assertFalse(send(left, poll))
+    self.assertFalse(send(right, poll))
+    self.safety.set_timer(1_040_000)
+    self.assertTrue(send(left, poll))
+    self.assertFalse(send(left, (0x22, 0x69)))
+    self.assertTrue(send(right, start))
+    self.rx(0x3F6, bytes(8))
+    self.safety.set_timer(1_080_000)
+    self.assertTrue(send(left, poll))
+    self.assertTrue(send(right, poll))
+    stopped = dict.fromkeys(speed, 0)
+    self.assertTrue(self.safety.safety_rx_hook(self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, stopped)))
+    self.assertFalse(send(left, poll))
+    self.assertFalse(send(right, poll))
+    self.assertTrue(send(left, stop))
+    self.assertTrue(send(right, stop))
+    self.assertFalse(send(left, start))
+    self.assertFalse(send(left, stop))
+
   def test_radar_stock_lateral_never_grants_longitudinal(self):
     self.init(word=585)
     self.physical(cruise=True)
@@ -684,7 +734,8 @@ class TestToyotaHighlanderAol(unittest.TestCase):
       self.assertEqual(self.safety.aol_get_permission_mask(), 0)
 
   def test_exact_profile_admission_and_reset(self):
-    for word, ae in ((585, 96), (585, 544), (72, 32), (329, 32), (1096, 32), (73, 33), (73, 289), (73, 416)):
+    for word, ae in ((585, 96), (585, 544), (72, 32), (329, 32), (1096, 32),
+                     (73, 33), (73, 161), (73, 289), (73, 416)):
       self.init(word, ae)
       self.physical()
       self.assertEqual(self.safety.aol_get_request_mask(), 0)
@@ -696,9 +747,9 @@ class TestToyotaHighlanderAol(unittest.TestCase):
     self.assertEqual(self.safety.aol_get_permission_mask(), 0)
 
   def test_prius_filter_axis_permissions_and_tx_laws(self):
-    for word, stock in ((4169, False), (4681, True)):
-      with self.subTest(word=word):
-        self.init(word=word)
+    for (word, stock), ae in itertools.product(((4169, False), (4681, True)), (32, 160, 288)):
+      with self.subTest(word=word, ae=ae):
+        self.init(word=word, ae=ae)
         self.physical(cruise=True)
         self.assertEqual(self.safety.aol_get_request_mask(), 1 if stock else 3)
         self.assertEqual(self.safety.aol_get_permission_mask(), 1 if stock else 3)

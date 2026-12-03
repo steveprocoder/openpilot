@@ -97,6 +97,17 @@ def sealed_slot(size):
     raise
 
 
+# AGNOS 20.5+ applies a 128M MemoryMax drop-in to every service and limits system.slice to 512M and 512 tasks.
+BACKGROUND_LIMIT = Path('/usr/lib/systemd/system/service.d/background.conf')
+
+
+def memory_properties(unit):
+  if not BACKGROUND_LIMIT.exists():
+    return []
+  # Run outside system.slice and set MemoryMax=1G after start; the drop-in's value applies when the unit is created.
+  return ['Slice=app.slice', f'ExecStartPost=+/usr/bin/systemctl set-property --runtime {unit}.service MemoryMax=1G']
+
+
 def load_setup():
   source = Path(__file__).resolve()
   path = (Path('/tmp/arabesque-runtime/setup.py') if str(source).startswith('/tmp/arabesque-bridge/') else
@@ -151,6 +162,7 @@ def launch_command(unit, address, width, height, fps, capture, purpose='browse',
     'CPUAffinity=0-5', 'CPUSchedulingPolicy=other', 'Nice=10', 'CPUWeight=10', 'MemoryMax=1G', 'LimitNPROC=1024',
     'StandardOutput=null', 'StandardError=journal',
   ]
+  properties += memory_properties(unit)
   if maintenance:
     properties.append('RuntimeMaxSec=900')
   elif (runtime / 'isolation/xkb').is_dir():
@@ -179,6 +191,7 @@ def preparation_command(unit, address):
     'NoNewPrivileges=yes', 'CapabilityBoundingSet=CAP_CHOWN', 'ProtectSystem=strict', 'ReadWritePaths=/data',
     'PrivateTmp=yes', 'ProtectKernelTunables=yes', 'ProtectControlGroups=yes', 'UMask=0022', 'WorkingDirectory=/tmp',
     'CPUAffinity=0-5', 'CPUSchedulingPolicy=other', 'Nice=10', 'MemoryMax=1G', 'StandardOutput=null', 'StandardError=journal',
+    *memory_properties(unit),
   ]
   command = ['sudo', '-n', '/usr/bin/timeout', '--kill-after=1', '15', '/usr/bin/systemd-run', '--quiet', '--collect', f'--unit={unit}']
   command += [f'--property={value}' for value in properties]
@@ -307,10 +320,13 @@ class BrowserSession:
           self._job_closing = False
           packet(self._socket, {'type': 'job_done'})
       if self._socket is None:
+        listener, launcher = self._listener, self._launcher
+        if listener is None or launcher is None:
+          raise RuntimeError('Firefox launch resources unavailable')
         try:
-          peer, _ = self._listener.accept()
+          peer, _ = listener.accept()
         except BlockingIOError:
-          if now - self._started > 12 or self._launcher.poll() not in (None, 0):
+          if now - self._started > 12 or launcher.poll() not in (None, 0):
             raise RuntimeError('Isolated Firefox could not start; check the transient unit journal') from None
           return
         if credentials(peer)[1] != (0 if self._preparing else BROWSER_UID):
@@ -327,7 +343,7 @@ class BrowserSession:
           if self._lock_fd is not None:
             os.close(self._lock_fd)
             self._lock_fd = None
-        self._listener.close()
+        listener.close()
         self._listener = None
       if (not self._preparing and not maintenance and
           (not self.ready or self._operation == 'qualify' and not self._uploaded) and now - self._started > 45):

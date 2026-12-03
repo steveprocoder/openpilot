@@ -124,7 +124,7 @@ msgstr "CONNECTER"
 
 #: openpilot/system/ui/widgets/network.py
 msgid "CONNECTING..."
-msgstr "CONNECTER..."
+msgstr "CONNEXION..."
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid "Cabin Camera"
@@ -244,7 +244,7 @@ msgstr "Activer les alertes de sortie de voie"
 
 #: openpilot/system/ui/widgets/network.py
 msgid "Enable Roaming"
-msgstr "Activer openpilot"
+msgstr "Activer l'itinérance"
 
 #: openpilot/selfdrive/ui/layouts/settings/developer.py
 msgid "Enable SSH"
@@ -252,7 +252,7 @@ msgstr "Activer SSH"
 
 #: openpilot/system/ui/widgets/network.py
 msgid "Enable Tethering"
-msgstr "Activer les alertes de sortie de voie"
+msgstr "Activer le partage de connexion"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Enable driver monitoring even when openpilot is not engaged."
@@ -300,7 +300,7 @@ msgstr "Le mode expérimental est actuellement indisponible sur cette voiture ca
 
 #: openpilot/system/ui/widgets/network.py
 msgid "FORGETTING..."
-msgstr "OUBLIER..."
+msgstr "SUPPRESSION..."
 
 #: openpilot/selfdrive/ui/widgets/setup.py
 msgid "Finish Setup"
@@ -337,7 +337,7 @@ msgstr "ÉLEVÉ"
 
 #: openpilot/system/ui/widgets/network.py
 msgid "Hidden Network"
-msgstr "Réseau"
+msgstr "Réseau masqué"
 
 #: openpilot/selfdrive/ui/layouts/settings/software.py
 msgid "INSTALL"
@@ -567,7 +567,7 @@ msgstr "Sélectionner une branche"
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid "Select a language"
-msgstr "Sélectionner un langage"
+msgstr "Sélectionner une langue"
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid "Serial"
@@ -3408,8 +3408,8 @@ msgid "Chooses the camera view shown on the driving screen."
 msgstr "Choisit la vue caméra affichée sur l’écran de conduite."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
-msgid "Chooses the first source checked for a fresh speed limit."
-msgstr "Choisit la première source consultée pour obtenir une limite de vitesse récente."
+msgid "Chooses where SLC gets speed limits. SLC always uses the newest limit from any source. If two arrive at the same time, this one wins."
+msgstr "Choisit la source des limitations de vitesse pour SLC. SLC utilise toujours la limitation la plus récente, quelle que soit la source. Si deux arrivent en même temps, celle-ci l'emporte."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
 msgid "Chooses the native Ford steering controller or the supported BluePilot angle controller."
@@ -3420,8 +3420,8 @@ msgid "Chooses the sounds used for driving alerts and chimes."
 msgstr "Choisit les sons utilisés pour les alertes et les signaux de conduite."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
-msgid "Chooses the source used when the primary source has no fresh speed limit."
-msgstr "Choisit la source utilisée lorsque la source principale n’a pas de limite de vitesse récente."
+msgid "Chooses a second place SLC gets speed limits. Its new limits are used just like the primary source's. Choose Off to stop using it."
+msgstr "Choisit une deuxième source de limitations de vitesse pour SLC. Ses nouvelles limitations sont utilisées comme celles de la source principale. Choisissez Désactivé pour ne plus l'utiliser."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
 msgid "Chooses the stock steering controller or the vehicle-specific StarPilot controller."
@@ -9178,8 +9178,8 @@ msgid "Plots & Analysis"
 msgstr "Graphiques et analyse"
 
 #: openpilot/starpilot/galaxy/web/js/models.js
-msgid "Polaris models aren't made or endorsed by comma. They're community fine-tunes of comma's RDFv4."
-msgstr "Les modèles Polaris ne sont ni créés ni approuvés par comma. Ce sont des adaptations communautaires du modèle RDFv4 de comma."
+msgid "Polaris models aren't made or endorsed by comma. They're community fine-tunes of comma's driving models."
+msgstr "Les modèles Polaris ne sont ni créés ni approuvés par comma. Ce sont des adaptations communautaires des modèles de conduite de comma."
 
 #: openpilot/starpilot/galaxy/web/js/plots.js
 msgid "Poor"
@@ -14551,8 +14551,8 @@ msgid "Use this code on the device:"
 msgstr "Utilisez ce code sur l’appareil :"
 
 #: openpilot/starpilot/ui/feature_settings_owner.py
-msgid "Use this source when the primary source is unavailable"
-msgstr "Utiliser cette source lorsque la source principale est indisponible"
+msgid "A second place SLC gets speed limits. Its new limits are used just like the primary source's. Choose Off to stop using it."
+msgstr "Deuxième source de limitations de vitesse pour SLC. Ses nouvelles limitations sont utilisées comme celles de la source principale. Choisissez Désactivé pour ne plus l'utiliser."
 
 #: openpilot/starpilot/ui/torque_feature.py
 msgid "Use vehicle values for this model"
@@ -19600,8 +19600,8 @@ msgid "show speed limits"
 msgstr "afficher les limites de vitesse"
 
 #: openpilot/starpilot/ui/appearance_compact.py
-msgid "shown above the lead marker"
-msgstr "affiché au-dessus du repère du véhicule de tête"
+msgid "shown below the lead line"
+msgstr "affiché sous la ligne du véhicule de tête"
 
 #: openpilot/starpilot/ui/onroad_customization.py
 msgid "side camera"
@@ -23120,8 +23120,8 @@ msgid "Upper boundary excluded; displayed ranges rounded to whole speeds. Unsafe
 msgstr "Borne supérieure exclue ; plages affichées arrondies aux vitesses entières. Les réductions dangereuses utilisent la limite non ajustée"
 
 #: openpilot/starpilot/ui/feature_settings_owner.py
-msgid "Use this source first; try the secondary source when it is unavailable"
-msgstr "Utiliser cette source en premier ; essayer la source secondaire lorsqu’elle est indisponible"
+msgid "Where SLC gets speed limits. SLC always uses the newest limit from any source. If two arrive at the same time, this one wins."
+msgstr "Source des limitations de vitesse pour SLC. SLC utilise toujours la limitation la plus récente, quelle que soit la source. Si deux arrivent en même temps, celle-ci l'emporte."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
 msgid "Use vision-only adaptive cruise control instead of radar-assisted lead detection. Requires StarPilot longitudinal control. Applies next drive; radar faults and safety checks remain active."
@@ -23490,3 +23490,32 @@ msgstr "Améliore les arrêts aux feux et permet l’arrêt automatique aux pann
 msgid "Enhanced Stops"
 msgstr "Arrêts améliorés"
 
+msgid "Blind Spot Camera & Preview"
+msgstr "Caméra d’angle mort et aperçu"
+
+msgid "Blind Spot Camera & Preview saved settings"
+msgstr "Réglages enregistrés de la caméra d’angle mort et de l’aperçu"
+
+msgid "Setup & Settings"
+msgstr "Configuration et réglages"
+
+msgid "Show onroad · Big & Small UI"
+msgstr "Afficher en conduite · Grande et petite interface"
+
+msgid "Speed & longitudinal"
+msgstr "Vitesse et contrôle longitudinal"
+
+msgid "Spotify & Phone Audio"
+msgstr "Spotify et audio du téléphone"
+
+msgid "Steering & Torque"
+msgstr "Direction et couple"
+
+msgid "Steering & buttons"
+msgstr "Direction et boutons"
+
+msgid "Storage & Account"
+msgstr "Stockage et compte"
+
+msgid "End to End"
+msgstr "De bout en bout"

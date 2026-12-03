@@ -2,7 +2,7 @@
 from opendbc.can import CANParser
 from opendbc.car import structs
 from opendbc.car.config_cache import cached_config
-from opendbc.car.toyota.values import CAR, ToyotaFlags
+from opendbc.car.toyota.values import CAR, MIN_ACC_SPEED, ToyotaFlags
 
 # Bit15 is a distinct exact-profile marker; reserve Dom bit14 for Lexus ALT_CRUISE.
 EPS5_SDSU_CARS = frozenset((
@@ -34,8 +34,12 @@ def hardware_supported(candidate, fingerprint, car_fw):
   return True
 
 
-@cached_config
 def configured(cp):
+  return bool(cp is not None and cp.flags & int(ToyotaFlags.LONG_FILTER) and _configured(cp))
+
+
+@cached_config
+def _configured(cp):
   from opendbc.car.toyota.pedal_composite import parent_cp
   cp = parent_cp(cp)
   from opendbc.car.toyota import eps8_sdsu, legacy_sdsu
@@ -76,6 +80,8 @@ def prepare_stock(cp):
   cp.flags &= ~int(ToyotaFlags.AUTO_BRAKE_HOLD)
   cp.alternativeExperience &= ~(128 | 256)
   cp.openpilotLongitudinalControl = False
+  if cp.carFingerprint == CAR.TOYOTA_HIGHLANDER:
+    cp.minEnableSpeed = MIN_ACC_SPEED
   cp.safetyConfigs[0].safetyParam = STOCK_WORD
   cp.autoResumeSng = False
   return True

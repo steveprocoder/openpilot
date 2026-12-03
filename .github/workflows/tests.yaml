@@ -6,7 +6,13 @@ on:
       - master
       - Domathon
       - Dom
+      - StarPilot
+      - stable
+      - testing
+      - testingupstreamsync
+      - dev
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -27,6 +33,12 @@ env:
   PYTHONPATH: ${{ github.workspace }}
 
 jobs:
+  stable_pr_phone_bridge:
+    if: github.event_name == 'pull_request' && github.base_ref == 'stable'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/galaxy-phone-bridge.yaml
+
   source_integrity:
     name: source integrity
     runs-on: ubuntu-24.04
@@ -35,12 +47,15 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - name: Validate published device build receipt
-      if: github.event_name == 'push' && github.ref == 'refs/heads/Dom'
+      if: github.event_name == 'push' && (github.ref == 'refs/heads/Dom' || github.ref == 'refs/heads/StarPilot' || github.ref == 'refs/heads/stable' || github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/dev')
       run: python3 tools/ci/check_prebuilt_receipt.py --revision HEAD
     - name: Check shipped device runtime dependencies
       run: |
         python3 -m unittest tools.laptop_device_build.tests.test_runtime_dependencies -v
         python3 -c 'from pathlib import Path; assert b"starting pandad (comma hardware)" in Path("openpilot/selfdrive/pandad/pandad").read_bytes(), "Shipped pandad must use the comma hardware build profile"'
+        python3 -c 'from pathlib import Path; paths = ("openpilot/system/camerad/camerad", "msgq_repo/msgq/visionipc/_visionipc.so", "openpilot/system/loggerd/encoderd", "openpilot/tools/replay/replay"); assert all(b"/dev/ion\0" in Path(p).read_bytes() for p in paths), "Shipped camera buffers must use ION"'
+    - name: Test one-shot branch migration
+      run: python3 -m unittest discover -s scripts/tests -v
     - name: Validate tracked dependencies
       run: python3 tools/vendor/check.py --revision HEAD
     - run: ./tools/op.sh setup
@@ -166,8 +181,31 @@ jobs:
       timeout-minutes: 1
       run: scripts/lint/lint.sh
 
+  build_host:
+    name: build host
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7
+    - run: ./tools/op.sh setup
+    - name: Restore the latest native build cache
+      uses: actions/cache/restore@v4
+      with:
+        path: /tmp/scons_cache
+        key: scons-host-x64-${{ github.sha }}
+        restore-keys: scons-host-x64-
+    - name: Build openpilot once for every host test job
+      run: scons
+    - name: Share the native build cache with host test jobs
+      uses: actions/cache/save@v4
+      with:
+        path: /tmp/scons_cache
+        key: scons-host-x64-${{ github.sha }}
+
   unit_tests:
     name: unit tests
+    needs: build_host
     runs-on: ${{
       (github.repository == 'commaai/openpilot') &&
       ((github.event_name != 'pull_request') ||
@@ -193,6 +231,11 @@ jobs:
       run: go mod download
     - run: ./tools/op.sh setup
       id: setup
+    - name: Restore the shared native build
+      uses: actions/cache/restore@v4
+      with:
+        path: /tmp/scons_cache
+        key: scons-host-x64-${{ github.sha }}
     - name: Build openpilot
       id: build
       run: scons
@@ -212,7 +255,7 @@ jobs:
       env:
         RAYLIB_BACKEND: headless
         STARPILOT_TEST_DIAGNOSTICS: ci-results/host-test-diagnostics/unittest
-      run: tools/op.sh test --json-output unit-test-results.json
+      run: tools/op.sh test --jobs 2 --json-output unit-test-results.json
     - name: Test GM vehicle configurations and CAN behavior
       if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       timeout-minutes: 5
@@ -259,15 +302,16 @@ jobs:
         if-no-files-found: error
 
   custom_pytest:
-    name: custom pytest (${{ matrix.shard }})
+    name: custom pytest (${{ matrix.group }})
+    needs: build_host
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+        group: [0, 1, 2, 3, 4, 5, 6, 7, 8]
     steps:
     - uses: actions/checkout@v7
     - name: Provide JavaScript runtime for Galaxy contract tests
@@ -287,6 +331,11 @@ jobs:
       run: go mod download
     - run: ./tools/op.sh setup
       id: setup
+    - name: Restore the shared native build
+      uses: actions/cache/restore@v4
+      with:
+        path: /tmp/scons_cache
+        key: scons-host-x64-${{ github.sha }}
     - name: Build openpilot
       id: build
       run: scons
@@ -295,18 +344,29 @@ jobs:
       run: |
         uv pip install --python .venv/bin/python --only-binary av av==19.0.1
         .venv/bin/python -c "import av; assert 'libx264' in av.codecs_available"
+    - name: Provide pinned OpenCV DNN for vision contract tests
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      run: |
+        uv pip install --python .venv/bin/python --no-deps --only-binary :all: opencv-python-headless==4.11.0.86
+        .venv/bin/python -c "import cv2; assert cv2.__version__ == '4.11.0'; assert callable(cv2.dnn.readNetFromONNX); assert callable(cv2.dnn.NMSBoxes)"
+    - name: Provide Mesa software graphics for pixel-level tests
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      run: sudo apt-get update && sudo apt-get install -y libegl1 libgles-dev libgl1-mesa-dri
     - name: Test every assigned custom pytest node serially
       if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-      timeout-minutes: 15
+      timeout-minutes: 30
       env:
         RAYLIB_BACKEND: headless
-      run: .venv/bin/python -m tools.ci.custom_pytest_shards run --index "${{ matrix.shard }}" --count 32 --output "ci-results/custom-pytest-${{ matrix.shard }}"
+        STARPILOT_AUTO_GL_TEST: "1"
+        STARPILOT_TEST_SOFTWARE_EGL: "1"
+        LIBGL_ALWAYS_SOFTWARE: "1"
+      run: .venv/bin/python -m tools.ci.custom_pytest_shards run --group "${{ matrix.group }}" --groups 9 --count 32 --output "ci-results/custom-pytest-group-${{ matrix.group }}"
     - name: Save collection, every outcome, JUnit and durable worker diagnostics
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: custom-pytest-${{ matrix.shard }}
-        path: ci-results/custom-pytest-${{ matrix.shard }}/
+        name: custom-pytest-group-${{ matrix.group }}
+        path: ci-results/custom-pytest-group-${{ matrix.group }}/
         if-no-files-found: error
 
   custom_pytest_complete:
@@ -333,33 +393,39 @@ jobs:
         if-no-files-found: error
 
   aol_lifecycles:
-    name: AOL lifecycles (${{ matrix.shard }})
+    name: AOL lifecycles (${{ matrix.group }})
+    needs: build_host
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        group: [0, 1, 2, 3]
     env:
       FUZZ_SEED: '0'
     steps:
     - uses: actions/checkout@v7
     - run: ./tools/op.sh setup
+    - name: Restore the shared native build
+      uses: actions/cache/restore@v4
+      with:
+        path: /tmp/scons_cache
+        key: scons-host-x64-${{ github.sha }}
     - name: Build native host dependencies
       run: scons
     - name: Gate every assigned lifecycle module serially
-      timeout-minutes: 15
+      timeout-minutes: 30
       env:
         RAYLIB_BACKEND: headless
-      run: python3 tools/ci/run_vehicle_tests.py --suite aol-lifecycle --shard-index "${{ matrix.shard }}" --shard-count 16 --output "ci-results/aol-lifecycle-${{ matrix.shard }}"
+      run: python3 tools/ci/run_vehicle_tests.py --suite aol-lifecycle --shard-group "${{ matrix.group }}" --shard-groups 4 --shard-count 16 --output "ci-results/aol-lifecycle-group-${{ matrix.group }}"
     - name: Save every lifecycle outcome and native build
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: aol-lifecycle-${{ matrix.shard }}
-        path: ci-results/aol-lifecycle-${{ matrix.shard }}/
+        name: aol-lifecycle-group-${{ matrix.group }}
+        path: ci-results/aol-lifecycle-group-${{ matrix.group }}/
         if-no-files-found: error
 
   aol_lifecycle_complete:
@@ -411,6 +477,7 @@ jobs:
 
   vehicle_contracts:
     name: vehicle contracts (${{ matrix.suite }})
+    needs: build_host
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -424,10 +491,17 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - run: ./tools/op.sh setup
+    - name: Restore the shared native build
+      uses: actions/cache/restore@v4
+      with:
+        path: /tmp/scons_cache
+        key: scons-host-x64-${{ github.sha }}
     - name: Build native host dependencies
       run: scons
     - name: Run explicit vehicle suite and record every result
       timeout-minutes: 20
+      env:
+        STARPILOT_VEHICLE_WORKERS: ${{ matrix.suite == 'interfaces' && '4' || '1' }}
       run: python3 tools/ci/run_vehicle_tests.py --suite "${{ matrix.suite }}" --output "ci-results/${{ matrix.suite }}"
     - name: Require current complete interface regression coverage
       if: ${{ always() && matrix.suite == 'interfaces' }}
@@ -445,33 +519,39 @@ jobs:
         if-no-files-found: error
 
   safety_release_contracts:
-    name: RELEASE vehicle contracts (${{ matrix.shard }})
+    name: RELEASE vehicle contracts (${{ matrix.group }})
+    needs: build_host
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        group: [0, 1, 2, 3]
     env:
       FUZZ_SEED: '0'
     steps:
     - uses: actions/checkout@v7
     - run: ./tools/op.sh setup
+    - name: Restore the shared native build
+      uses: actions/cache/restore@v4
+      with:
+        path: /tmp/scons_cache
+        key: scons-host-x64-${{ github.sha }}
     - name: Build native host dependencies
       run: scons
     - name: Run every assigned RELEASE target serially
-      timeout-minutes: 20
+      timeout-minutes: 30
       env:
         RAYLIB_BACKEND: headless
-      run: python3 tools/ci/run_vehicle_tests.py --suite safety-release --shard-index "${{ matrix.shard }}" --shard-count 16 --output "ci-results/safety-release-${{ matrix.shard }}"
+      run: python3 tools/ci/run_vehicle_tests.py --suite safety-release --shard-group "${{ matrix.group }}" --shard-groups 4 --shard-count 16 --output "ci-results/safety-release-group-${{ matrix.group }}"
     - name: Save every RELEASE outcome and native build
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: safety-release-${{ matrix.shard }}
-        path: ci-results/safety-release-${{ matrix.shard }}/
+        name: safety-release-group-${{ matrix.group }}
+        path: ci-results/safety-release-group-${{ matrix.group }}/
         if-no-files-found: error
 
   safety_release_complete:
@@ -566,6 +646,7 @@ jobs:
 
   process_replay:
     name: process replay
+    needs: build_host
     runs-on: ${{
       (github.repository == 'commaai/openpilot') &&
       ((github.event_name != 'pull_request') ||
@@ -575,6 +656,11 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - run: ./tools/op.sh setup
+    - name: Restore the shared native build
+      uses: actions/cache/restore@v4
+      with:
+        path: /tmp/scons_cache
+        key: scons-host-x64-${{ github.sha }}
     - name: Build openpilot
       run: scons
     - name: Run replay
@@ -645,6 +731,7 @@ jobs:
 
   create_ui_report:
     name: Create UI Report
+    needs: build_host
     runs-on: ${{
       (github.repository == 'commaai/openpilot') &&
       ((github.event_name != 'pull_request') ||
@@ -654,6 +741,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: ./tools/op.sh setup
+      - name: Restore the shared native build
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/scons_cache
+          key: scons-host-x64-${{ github.sha }}
       - name: Build openpilot
         run: scons
       - name: Create UI Report
