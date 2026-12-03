@@ -149,6 +149,10 @@ function launch {
     if ! "$DIR/scripts/install_boot_logo.sh"; then
       echo "StarPilot boot image update failed; continuing startup."
     fi
+    # comma 4 has no Bluetooth firmware partition; provide one from the branch (no-op elsewhere).
+    if ! sudo -n timeout -k 2s 30s bash "$DIR/openpilot/starpilot/bluetooth/firmware/provide_partition.sh"; then
+      echo "Bluetooth firmware setup failed; continuing startup."
+    fi
   fi
 
   # write tmux scrollback to a file
