@@ -150,6 +150,8 @@ class TogglesLayoutMici(NavScroller):
     mazda_manualtransmission = BigParamControl("manual transmission", "ManualTransmission", toggle_callback=restart_needed_callback)
     self._mazda_steer_gain = MazdaSteerGainToggle(ui_state.params)
     self._mazda_ti2_steer_feel = MazdaTi2SteerFeelToggle(ui_state.params)
+    mazda_smooth_request = BigParamControl("smooth steering request", "MazdaSmoothSteerRequest",
+                                           toggle_callback=restart_needed_callback)
 
     self._scroller.add_widgets([
       self._personality_toggle,
@@ -172,6 +174,7 @@ class TogglesLayoutMici(NavScroller):
       mazda_manualtransmission,
       self._mazda_steer_gain,
       self._mazda_ti2_steer_feel,
+      mazda_smooth_request,
     ])
 
     # Toggle lists
@@ -203,6 +206,8 @@ class TogglesLayoutMici(NavScroller):
     mazda_blendedacc.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda")
     mazda_manualtransmission.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda")
     self._mazda_steer_gain.set_visible(_mazda_siglin_car)
+    mazda_smooth_request.set_visible(_mazda_ti2_car)
+    mazda_smooth_request.set_enabled(lambda: not ui_state.engaged)
     self._mazda_steer_gain.set_enabled(lambda: not ui_state.engaged)
     self._mazda_ti2_steer_feel.set_visible(_mazda_ti2_car)
     self._mazda_ti2_steer_feel.set_enabled(lambda: not ui_state.engaged)

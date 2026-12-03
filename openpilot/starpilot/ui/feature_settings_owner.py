@@ -86,7 +86,7 @@ GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_
 BOOL_DEFAULTS = {
   "GMPedalLongitudinal": False,
   "TorqueInterceptorEnabled": False, "RadarInterceptorEnabled": False, "NoMRCC": False,
-  "NoFSC": False, "BlendedACC": True, "ManualTransmission": False, "ForceStops": True, "AlwaysAllowUploads": False, "TurnAssist": True,
+  "NoFSC": False, "BlendedACC": True, "ManualTransmission": False, "MazdaSmoothSteerRequest": False, "ForceStops": True, "AlwaysAllowUploads": False, "TurnAssist": True,
   "SubaruAvhStartup": False,
   "SubaruStopStartOff": False,
   "SubaruSNG": False,
@@ -909,6 +909,10 @@ class FeatureSettingsOwner:
           rows.append(self._bool_row(key, label, mazda_allowed, reason + " Applies after the next startup."))
         from opendbc.car.mazda.values import MazdaSafetyFlags
         if int(getattr(cp, "flags", 0)) & int(MazdaSafetyFlags.GEN2 | MazdaSafetyFlags.GEN3):
+          rows.append(self._bool_row("MazdaSmoothSteerRequest", "Smooth Steering Request", mazda_allowed,
+                                     "Limit StarPilot's steering request to the same rate the car already allows, so the "
+                                     "request matches what reaches the wheel. Steering feels almost the same; Auto Learn can use "
+                                     "far more of your driving. Applies after the next startup."))
           row = self._number_row("MazdaTi2SteerFeel", "TI2 Steering Feel", mazda_allowed)
           rows.append(replace(row, reason=row.reason or
                               "How much the TI2 multiplies your steering effort before the power steering sees it. "
@@ -1516,7 +1520,7 @@ class FeatureSettingsOwner:
       source_key = PERSONALITY_PROFILES_PARAM
       group = "long"
     elif key in ("TorqueInterceptorEnabled", "RadarInterceptorEnabled", "NoMRCC", "NoFSC", "BlendedACC", "ManualTransmission",
-                 "MazdaTi2SteerFeel", "MazdaSteerTorqueScale"):
+                 "MazdaTi2SteerFeel", "MazdaSteerTorqueScale", "MazdaSmoothSteerRequest"):
       source_key, group = key, "parked_preferences"
     elif key in BOOL_DEFAULTS or key in FLOAT_SPECS or key in (*SOURCE_PRIORITY_KEYS, *ADVANCE_KEYS, 'SLCConfirmation', PEDAL_OVERRIDE_KEY):
       source_key = key

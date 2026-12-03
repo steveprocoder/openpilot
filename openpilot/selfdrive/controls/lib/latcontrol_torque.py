@@ -40,6 +40,29 @@ LAT_ACCEL_REQUEST_BUFFER_SECONDS = 1.0
 VERSION = 1
 
 
+def _mazda_request_slew(CP):
+  """Opt-in Mazda TI2 request smoothing (Param MazdaSmoothSteerRequest).
+
+  Limits openpilot's own torque request to the same per-frame rate the Mazda GEN2/GEN3 car
+  controller (and panda) already enforce, so the request matches what is actually sent. What
+  reaches the wheel is essentially unchanged, but StarPilot Auto Learn can then use those
+  moments instead of discarding them as limited. Returns (up, down, max) in CAN counts, or None.
+  """
+  try:
+    if str(CP.brand) != 'mazda':
+      return None
+    from opendbc.car.mazda.values import CarControllerParams, MazdaSafetyFlags
+    if not int(CP.flags) & int(MazdaSafetyFlags.GEN2 | MazdaSafetyFlags.GEN3):
+      return None
+    from openpilot.common.params import Params
+    if not Params().get_bool("MazdaSmoothSteerRequest"):
+      return None
+    p = CarControllerParams(CP)
+    return int(p.STEER_DELTA_UP), int(p.STEER_DELTA_DOWN), int(p.STEER_MAX)
+  except Exception:
+    return None
+
+
 class LatControlTorque(LatControl):
   def __init__(self, CP, CI, dt, *, controller_mode: ControllerMode | None = None, turn_assist: bool = False):
     super().__init__(CP, CI, dt)
@@ -80,6 +103,10 @@ class LatControlTorque(LatControl):
     self.native_learning_provenance = ()
     self.native_learning_last_tick = 0
     self.native_learning_source = None
+    # Mazda TI2 request smoothing (see _mazda_request_slew). State is part of the replay snapshot.
+    self.request_slew = _mazda_request_slew(CP)
+    self.request_slew_last = 0.0
+    self.request_slew_limited = False
 
   def update_torque_parameters(self, latAccelFactor, latAccelOffset, friction):
     if self.starpilot_extension is not None:
@@ -101,6 +128,10 @@ class LatControlTorque(LatControl):
     return get_friction(error, deadzone, threshold, self.torque_params)
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay):
+    # A request held back by the smoothing limit last frame counts as safety-limited (freezes the
+    # integrator), exactly as when the car's own limiter held it back.
+    if self.request_slew is not None and self.request_slew_limited:
+      steer_limited_by_safety = True
     self.flm_surface = self.flm_source.sample(active=active, speed=CS.vEgo)
     if self.manual_flm_effects is not None:
       self.manual_flm_effects.begin_frame()
@@ -110,9 +141,29 @@ class LatControlTorque(LatControl):
       result = self.starpilot_extension.update(active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay)
     else:
       result = self.update_standard(active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay)
-    return auto_stages.apply_selected_output(
+    result = auto_stages.apply_selected_output(
       self, CS, VM, params, desired_curvature, result, active=active, limited=steer_limited_by_safety or curvature_limited, curvature_limited=curvature_limited
     )
+    return self._apply_request_slew(active, result)
+
+  def _apply_request_slew(self, active, result):
+    if self.request_slew is None:
+      return result
+    if not active:
+      self.request_slew_last, self.request_slew_limited = 0.0, False
+      return result
+    up, down, counts = self.request_slew
+    command, angle, pid_log = result
+    new = int(round(float(command) * counts))
+    last = int(round(self.request_slew_last * counts))
+    # Same rule as opendbc apply_driver_steer_torque_limits' rate stage, in CAN counts.
+    if last > 0:
+      limited = int(np.clip(new, max(last - down, -up), last + up))
+    else:
+      limited = int(np.clip(new, last - up, min(last + down, up)))
+    self.request_slew_limited = limited != new
+    self.request_slew_last = limited / counts
+    return self.request_slew_last, angle, pid_log
 
   def update_standard(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay, *, friction_policy=None):
     pid_log = log.ControlsState.LateralTorqueState.new_message()

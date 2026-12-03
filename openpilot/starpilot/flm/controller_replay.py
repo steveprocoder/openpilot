@@ -37,6 +37,8 @@ _ROOT_FIELDS = (
   'hkg_canfd_torque',
   'native_learning_baseline',
   'native_learning_provenance',
+  'request_slew_last',
+  'request_slew_limited',
 )
 _TUNE_FIELDS = ('latAccelFactor', 'latAccelOffset', 'friction', 'steeringAngleDeadzoneDeg')
 _VM_FIELDS = ('m', 'j', 'l', 'aF', 'aR', 'chi', 'cF_orig', 'cR_orig', 'cF', 'cR', 'sR')
