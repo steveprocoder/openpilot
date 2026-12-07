@@ -32,6 +32,38 @@ class CarController(CarControllerBase):
     self.params = Params()
     # CEM state is injected by controlsd each frame (see controlsd.py apply path).
     self.experimental_mode = False
+    # GEN2 dash speed sync: card sets a one-shot SET+/SET- request
+    # (starpilot/car/mazda/dash_speed_sync.py); it is sent once, right after the
+    # next stock CRZ_BTNS frame, as a copy of that frame.
+    self.dash_sync_command = 0
+    self.dash_sync_bus = 2
+    self.dash_sync_command_ns = 0
+    self.dash_sync_sent_ns = 0
+    self.crz_btns_counter_last = None
+
+  def _gen2_dash_sync_tap(self, CC, CS, now_nanos):
+    counter = CS.crz_btns_counter
+    fresh_frame = counter != self.crz_btns_counter_last
+    self.crz_btns_counter_last = counter
+    command = self.dash_sync_command
+    if command not in (mazdacan.GEN2_BUTTON_SET_PLUS, mazdacan.GEN2_BUTTON_SET_MINUS):
+      return None
+    # A request older than two stock frames is dropped rather than sent late.
+    if not 0 <= now_nanos - self.dash_sync_command_ns <= 250_000_000:
+      self.dash_sync_command = 0
+      return None
+    if not fresh_frame or CS.crz_btns is None:
+      return None
+    state = CS.out
+    if (not CC.longActive or not self.CP.openpilotLongitudinalControl or state.gasPressed or state.brakePressed or
+        state.standstill or not state.cruiseState.enabled or CS.cruise_button_held or self.dash_sync_bus not in (0, 2)):
+      self.dash_sync_command = 0
+      return None
+    self.dash_sync_command = 0
+    tap = mazdacan.create_gen2_button_tap(self.packer, CS.crz_btns, command, self.dash_sync_bus)
+    if tap is not None:
+      self.dash_sync_sent_ns = now_nanos
+    return tap
 
 
 
@@ -185,6 +217,10 @@ class CarController(CarControllerBase):
           # Stock relay, or openpilot longitudinal is inactive: never synthesize
           # HOLD/RESUME. The timers were already reset above.
           can_sends.append(mazdacan.create_acc_passthrough(self.packer, CS.acc))
+
+      tap = self._gen2_dash_sync_tap(CC, CS, now_nanos)
+      if tap is not None:
+        can_sends.append(tap)
 
 
     # send steering command

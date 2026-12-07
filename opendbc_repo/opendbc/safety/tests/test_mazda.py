@@ -119,7 +119,7 @@ class TestMazdaTorqueInterceptorSafety(TestMazdaSafety):
 
 class TestMazda2019Safety(common.CarSafetyTest, common.DriverTorqueSteeringSafetyTest):
   """Gen2 (2019+ Mazda 3, CX-30, CX-50) with Torque Interceptor 2."""
-  TX_MSGS = [[0x249, 1], [0x220, 2]]
+  TX_MSGS = [[0x249, 1], [0x220, 2], [0x9D, 0], [0x9D, 2]]
   STANDSTILL_THRESHOLD = .1
   RELAY_MALFUNCTION_ADDRS = {2: (0x220,)}
   FWD_BLACKLISTED_ADDRS = {0: [0x220]}
@@ -926,6 +926,119 @@ class TestMazda2019Safety(common.CarSafetyTest, common.DriverTorqueSteeringSafet
       self.assertTrue(self._tx_acc(dat), (i, controls, kind))
       if not controls:
         self.assertFalse(self._tx_acc(self._acc_raw(stock, accel=2150)), i)
+
+  # GEN2 dash speed sync: one SET+ or SET- tap copied from a fresh idle stock
+  # CRZ_BTNS frame (layout and checksum seed 0xA5 verified on a 2021 Mazda 3).
+  @staticmethod
+  def _btns(b0=0xC0, b1=0x00, counter=3, b2=0xC0, b6_high=0x00):
+    dat = bytearray([b0, b1, b2, 0x00, 0x00, 0x04, b6_high | (counter & 0x0F), 0])
+    dat[7] = (0xA5 + sum(dat[:7])) & 0xFF
+    return bytes(dat)
+
+  def _btns_ready(self, controls=1, speed=50, stock=None):
+    if not (self.SAFETY_PARAM & MazdaSafetyFlags.GEN2):
+      self.skipTest("GEN2 dash speed sync only")
+    self._rx(self._speed_msg(speed))
+    self._rx(make_msg(0, 0x9D, dat=stock if stock is not None else self._btns()))
+    self.safety.set_controls_allowed(controls)
+
+  def _tx_btns(self, dat, bus=2):
+    return self._tx(make_msg(bus, 0x9D, dat=dat))
+
+  def test_btns_real_capture(self):
+    # Real frames from a parked capture on a 2021 Mazda 3: the car's own SET+ and
+    # SET- frames are exactly what a tap after the previous idle frame looks like,
+    # while its RES, CANCEL and DISTANCE frames are refused.
+    for pressed, allowed in (("d000c00000040c45", True), ("c800c00000040233", True), ("c400c00000040633", False),
+                             ("e000c00000040851", False), ("c100c0000004012b", False), ("c080c000000401aa", False)):
+      dat = bytes.fromhex(pressed)
+      self.assertEqual(dat[7], (0xA5 + sum(dat[:7])) & 0xFF, pressed)
+      self._reset_safety_hooks()
+      self._healthy()
+      self._btns_ready(stock=self._btns(counter=(dat[6] - 1) & 0x0F))
+      self.assertEqual(allowed, self._tx_btns(dat), pressed)
+
+  def test_btns_set_taps_allowed_on_both_relay_sides(self):
+    self._btns_ready()
+    for bus in (0, 2):
+      for press in (0x10, 0x08):
+        for counter in (4, 0):
+          self.assertTrue(self._tx_btns(self._btns(b0=0xC0 | press, counter=counter), bus=bus), (bus, press, counter))
+
+  def test_btns_wrong_bus_rejected(self):
+    self._btns_ready()
+    self.assertFalse(self._tx_btns(self._btns(b0=0xD0, counter=4), bus=1))
+
+  def test_btns_only_one_set_tap(self):
+    self._btns_ready()
+    # No press, any other button, both SET buttons, or any byte-1 button.
+    for b0, b1 in ((0xC0, 0x00), (0xE0, 0x00), (0xC4, 0x00), (0xC1, 0x00), (0xD8, 0x00), (0xF0, 0x00),
+                   (0xD0, 0x80), (0xD0, 0x20), (0xD0, 0x08), (0xC0, 0x80), (0xC0, 0x20), (0x40 | 0x10, 0x00)):
+      self.assertFalse(self._tx_btns(self._btns(b0=b0, b1=b1, counter=4)), (hex(b0), hex(b1)))
+
+  def test_btns_other_fields_must_match_stock(self):
+    self._btns_ready()
+    self.assertFalse(self._tx_btns(self._btns(b0=0xD0, counter=4, b2=0xC1)))
+    self.assertFalse(self._tx_btns(self._btns(b0=0xD0, counter=4, b6_high=0x10)))
+    good = self._btns(b0=0xD0, counter=4)
+    for flip in (0x01, 0x80):
+      self.assertFalse(self._tx_btns(good[:7] + bytes([good[7] ^ flip])), flip)
+    self.assertTrue(self._tx_btns(good))
+
+  def test_btns_stock_must_be_idle(self):
+    for held in ((0xD0, 0x00), (0xC4, 0x00), (0xE0, 0x00), (0xC1, 0x00), (0xC0, 0x80), (0xC0, 0x20), (0xC0, 0x08)):
+      self._reset_safety_hooks()
+      self._healthy()
+      self._btns_ready(stock=self._btns(b0=held[0], b1=held[1]))
+      for press in (0x10, 0x08):
+        self.assertFalse(self._tx_btns(self._btns(b0=held[0] | press, b1=held[1], counter=4)), (held, press))
+
+  def test_btns_require_longitudinal_controls(self):
+    self._btns_ready(controls=0)
+    self.assertFalse(self._tx_btns(self._btns(b0=0xD0, counter=4)))
+    self.safety.set_controls_allowed(1)
+    self.assertTrue(self._tx_btns(self._btns(b0=0xD0, counter=4)))
+
+  def test_btns_rejected_on_gas_or_brake(self):
+    self._btns_ready()
+    self._rx(self._user_gas_msg(1))
+    self.assertFalse(self._tx_btns(self._btns(b0=0xD0, counter=4)))
+    self._rx(self._user_gas_msg(0))
+    self._rx(self._user_brake_msg(1))
+    self.safety.set_controls_allowed(1)
+    self.assertFalse(self._tx_btns(self._btns(b0=0xD0, counter=4)))
+
+  def test_btns_require_current_movement(self):
+    self._btns_ready(speed=0)
+    self.assertFalse(self._tx_btns(self._btns(b0=0xD0, counter=4)))
+    self._btns_ready(speed=50)
+    self.assertTrue(self._tx_btns(self._btns(b0=0xD0, counter=4)))
+
+  def test_btns_require_fresh_stock_reference(self):
+    self.safety.set_timer(1000000)
+    self._btns_ready()
+    self.safety.set_timer(1000000 + 150000)
+    self._rx(self._speed_msg(50))
+    self._healthy()
+    # The clock jump makes TI2 feedback stale, which revokes controls; re-arm.
+    self.safety.set_controls_allowed(1)
+    self.assertTrue(self._tx_btns(self._btns(b0=0xD0, counter=4)))
+    self.safety.set_timer(1000000 + 150001)
+    self.assertFalse(self._tx_btns(self._btns(b0=0xD0, counter=4)))
+
+  def test_btns_invalid_stock_frame_clears_reference(self):
+    self._btns_ready()
+    bad = self._btns()
+    self._rx(make_msg(0, 0x9D, dat=bad[:7] + bytes([bad[7] ^ 0x01])))
+    self.assertFalse(self._tx_btns(self._btns(b0=0xD0, counter=4)))
+
+  def test_btns_reference_comes_only_from_main_bus(self):
+    if not (self.SAFETY_PARAM & MazdaSafetyFlags.GEN2):
+      self.skipTest("GEN2 dash speed sync only")
+    self._rx(self._speed_msg(50))
+    self._rx(make_msg(2, 0x9D, dat=self._btns()))
+    self.safety.set_controls_allowed(1)
+    self.assertFalse(self._tx_btns(self._btns(b0=0xD0, counter=4)))
 
   def test_acc_stock_to_op_transition(self):
     self._acc_drive([(0, "stock")] * 3 + [(1, "stock")] * 2 + [(1, "op")] * 5)

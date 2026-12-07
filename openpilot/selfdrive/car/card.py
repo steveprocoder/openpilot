@@ -370,6 +370,8 @@ class Car:
     self.vehicle_startup.finalize_aol_configuration(self.CI)
     from openpilot.starpilot.car.hyundai.redneck_cruise import configure
     self.redneck_cruise = configure(self, subscribed_services)
+    from openpilot.starpilot.car.mazda.dash_speed_sync import configure as configure_mazda_dash_speed_sync
+    self.mazda_dash_speed_sync = configure_mazda_dash_speed_sync(self)
     self.learning_stamp_observer = None
     self.learning_send_mono_ns = self.learning_send_committed_mono_ns = 0
     self.learning_car_state_source_ns = 0
@@ -1904,6 +1906,9 @@ class Car:
         # learning_projection_observer).
         self.CI.CC.experimental_mode = bool(self.sm.valid.get('selfdriveState', False) and self.sm.alive.get('selfdriveState', False) and
                                           self.sm['selfdriveState'].experimentalMode)
+        if getattr(self, "mazda_dash_speed_sync", None) is not None:
+          from openpilot.starpilot.car.mazda.dash_speed_sync import update as update_mazda_dash_speed_sync
+          update_mazda_dash_speed_sync(self, CS, CC, now_nanos)
       if getattr(self, "redneck_cruise", None):
         self.redneck_cruise.update(self, CS, CC, now_nanos)
       paddle_denial = getattr(getattr(self, 'aol_transport_feedback', None), 'subaru_paddle_denial', None)

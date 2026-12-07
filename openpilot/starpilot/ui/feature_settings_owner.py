@@ -948,6 +948,12 @@ class FeatureSettingsOwner:
                                      "Limit StarPilot's steering request to the same rate the car already allows, so the "
                                      "request matches what reaches the wheel. Steering feels almost the same; Auto Learn can use "
                                      "far more of your driving. Applies after the next startup."))
+          if int(getattr(cp, "flags", 0)) & int(MazdaSafetyFlags.GEN2):
+            rows.append(self._bool_row("MazdaDashSpeedSync", "Dash Speed Sync (Test)", mazda_allowed,
+                                       "When Speed Limit Control has a limit, tap SET+ / SET- for you so the Mazda's set speed "
+                                       "on the dash matches it. Your own cruise buttons always win until the next new limit. "
+                                       "Test feature: it checks which side of the harness the Mazda listens on and logs the "
+                                       "result. Applies after the next startup."))
           row = self._number_row("MazdaTi2SteerFeel", "TI2 Steering Feel", mazda_allowed)
           rows.append(replace(row, reason=row.reason or
                               "How much the TI2 multiplies your steering effort before the power steering sees it. "
@@ -1623,7 +1629,7 @@ class FeatureSettingsOwner:
       source_key = PERSONALITY_PROFILES_PARAM
       group = "long"
     elif key in ("TorqueInterceptorEnabled", "RadarInterceptorEnabled", "NoMRCC", "NoFSC", "BlendedACC", "ManualTransmission",
-                 "MazdaTi2SteerFeel", "MazdaSteerTorqueScale", "MazdaSmoothSteerRequest"):
+                 "MazdaTi2SteerFeel", "MazdaSteerTorqueScale", "MazdaSmoothSteerRequest", "MazdaDashSpeedSync"):
       source_key, group = key, "parked_preferences"
     elif key in ("LaneChangeKick", "LaneChangeKickStrength"):
       source_key, group = key, "lane_change"

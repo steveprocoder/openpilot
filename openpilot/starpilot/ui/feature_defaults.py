@@ -18,6 +18,7 @@ BOOL_DEFAULTS = {
   "GMPedalLongitudinal": False,
   "TorqueInterceptorEnabled": False, "RadarInterceptorEnabled": False, "NoMRCC": False,
   "NoFSC": False, "BlendedACC": True, "ManualTransmission": False, "MazdaSmoothSteerRequest": False,
+  "MazdaDashSpeedSync": False,
   "LaneChangeKick": False,
   "ForceStops": True, "AlwaysAllowUploads": False, "TurnAssist": True,
   "DriveModeProfiles": False, "DriveModeAcceleration": True, "DriveModeDeceleration": True,

@@ -86,6 +86,23 @@ static const uint8_t MAZDA_ACC_APPROVED[7] = {0x00U, 0x00U, 0x01U, 0xFFU, 0xE0U,
 static bool mazda_speed_seen = false;
 static uint32_t mazda_speed_ts = 0U;
 
+// GEN2 dash speed sync: the host may send a copy of the latest stock CRZ_BTNS
+// (0x9D) frame with exactly one of SET+ or SET- added, so the stock cruise set
+// speed on the dash can follow openpilot. Layout verified on a 2021 Mazda 3:
+// byte 0 holds CANCEL 0x20, SET+ 0x10, SET- 0x08, RES 0x04 and DISTANCE+ 0x01;
+// byte 1 holds DISTANCE- 0x80, MAIN 0x20 and MODE_LKAS 0x08; byte 6's low nibble
+// is the counter and byte 7 the checksum (seed 0xA5 over bytes 0..6). The copy
+// must come from a fresh stock frame in which no button is held, and every other
+// bit must match it, so no other button can be synthesized.
+#define MAZDA_BTNS_FRESHNESS_US 150000U
+#define MAZDA_BTN_SET_PLUS 0x10U
+#define MAZDA_BTN_SET_MINUS 0x08U
+#define MAZDA_BTNS_MASK_0 0x3DU
+#define MAZDA_BTNS_MASK_1 0xA8U
+static uint8_t mazda_stock_btns[8] = {0};
+static bool mazda_stock_btns_valid = false;
+static uint32_t mazda_stock_btns_ts = 0U;
+
 // TI2 fault contract: 0x24B is a required 50 Hz message for GEN2/GEN3. Silence
 // beyond this window is a fault, not a gap, and revokes actuation on its own.
 #define MAZDA_TI_FEEDBACK_TIMEOUT_US 200000U
@@ -148,6 +165,36 @@ static bool mazda_acc_checksum_valid(const uint8_t *data) {
     sum += data[i];
   }
   return data[7] == sum;
+}
+
+static bool mazda_btns_checksum_valid(const uint8_t *data) {
+  uint8_t sum = 0xA5U;
+  for (int i = 0; i < 7; i++) {
+    sum += data[i];
+  }
+  return data[7] == sum;
+}
+
+// A single SET+ or SET- tap copied from a fresh, idle stock frame, sent only
+// while openpilot holds longitudinal control, the car is moving and the driver
+// is on neither pedal.
+static bool mazda_gen2_button_press_allowed(const uint8_t *data) {
+  const uint32_t now = microsecond_timer_get();
+  bool allowed = mazda_stock_btns_valid &&
+    (safety_get_ts_elapsed(now, mazda_stock_btns_ts) <= MAZDA_BTNS_FRESHNESS_US) &&
+    mazda_btns_checksum_valid(data) &&
+    ((mazda_stock_btns[0] & MAZDA_BTNS_MASK_0) == 0U) && ((mazda_stock_btns[1] & MAZDA_BTNS_MASK_1) == 0U);
+  if (allowed) {
+    const uint8_t press = data[0] ^ mazda_stock_btns[0];
+    allowed = ((press == MAZDA_BTN_SET_PLUS) || (press == MAZDA_BTN_SET_MINUS)) && ((data[0] & press) != 0U);
+    for (int i = 1; i < 6; i++) {
+      allowed = allowed && (data[i] == mazda_stock_btns[i]);
+    }
+    allowed = allowed && ((data[6] & 0xF0U) == (mazda_stock_btns[6] & 0xF0U));
+  }
+  const bool moving_current = mazda_speed_seen && vehicle_moving &&
+    (safety_get_ts_elapsed(now, mazda_speed_ts) <= MAZDA_SPEED_FRESHNESS_US);
+  return allowed && longitudinal_controls_allowed() && !gas_pressed && !brake_pressed_prev && moving_current;
 }
 
 
@@ -477,6 +524,15 @@ static bool mazda_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  // GEN2 SET+/SET- for dash speed sync. Both sides of the relay are permitted
+  // while the bus the stock cruise module listens on is being established.
+  if (mazda_gen2 && (msg->addr == MAZDA_2019_CRZ_BTNS) &&
+      ((msg->bus == (unsigned char)MAZDA_MAIN) || (msg->bus == (unsigned char)MAZDA_CAM))) {
+    if (!mazda_gen2_button_press_allowed(msg->data)) {
+      tx = false;
+    }
+  }
+
   if ((mazda_gen2 || mazda_gen3) && (msg->bus == MAZDA_AUX) && (msg->addr == MAZDA_TI_LKAS)) {
     int desired_torque = (int16_t)((msg->data[0] << 8) | msg->data[1]);  // signal is signed
     if (ti_unhealthy || mazda_ti_lateral_paused()) {
@@ -523,7 +579,8 @@ static safety_config mazda_init(uint16_t param) {
                                   {MAZDA_RADAR_363, 0, 8, .check_relay = true}, {MAZDA_RADAR_364, 0, 8, .check_relay = true}, {MAZDA_RADAR_365, 0, 8, .check_relay = true}, {MAZDA_RADAR_366, 0, 8, .check_relay = true},
                                   {MAZDA_RADAR_499, 0, 8, .check_relay = true}};
 
-  static const CanMsg MAZDA_2019_TX_MSGS[] = {{MAZDA_TI_LKAS, 1, 8, .check_relay = false}, {MAZDA_2019_ACC, 2, 8, .check_relay = true}};
+  static const CanMsg MAZDA_2019_TX_MSGS[] = {{MAZDA_TI_LKAS, 1, 8, .check_relay = false}, {MAZDA_2019_ACC, 2, 8, .check_relay = true},
+                                              {MAZDA_2019_CRZ_BTNS, 0, 8, .check_relay = false}, {MAZDA_2019_CRZ_BTNS, 2, 8, .check_relay = false}};
   // GEN3 is lateral-only: no openpilot longitudinal, so 0x220 is never TX-allowed
   static const CanMsg MAZDA_2023_TX_MSGS[] = {{MAZDA_TI_LKAS, 1, 8, .check_relay = false}};
 
@@ -553,6 +610,11 @@ static safety_config mazda_init(uint16_t param) {
     for (int i = 0; i < 8; i++) {
       mazda_stock_acc[r][i] = 0U;
     }
+  }
+  mazda_stock_btns_valid = false;
+  mazda_stock_btns_ts = 0U;
+  for (int i = 0; i < 8; i++) {
+    mazda_stock_btns[i] = 0U;
   }
   mazda_speed_seen = false;
   mazda_speed_ts = 0U;
@@ -667,6 +729,19 @@ static void mazda_optional_rx(const CANPacket_t *msg) {
     } else {
       mazda_stock_acc_valid[0] = false;
       mazda_stock_acc_valid[1] = false;
+    }
+  }
+  // 0x9D is also optional for GEN2: keep the newest valid stock frame as the
+  // only template a dash-sync button press may be copied from.
+  if (mazda_gen2 && (msg->bus == (unsigned char)MAZDA_MAIN) && (msg->addr == MAZDA_2019_CRZ_BTNS)) {
+    if ((GET_LEN(msg) == 8U) && mazda_btns_checksum_valid(msg->data)) {
+      for (int i = 0; i < 8; i++) {
+        mazda_stock_btns[i] = msg->data[i];
+      }
+      mazda_stock_btns_valid = true;
+      mazda_stock_btns_ts = microsecond_timer_get();
+    } else {
+      mazda_stock_btns_valid = false;
     }
   }
   mazda_aol_optional_rx(msg);

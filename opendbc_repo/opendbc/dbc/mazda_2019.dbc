@@ -205,6 +205,8 @@ BO_ 157 CRZ_BTNS: 8 XXX
  SG_ SET_M : 3|1@0+ (1,0) [0|1] "" XXX
  SG_ SET_P : 4|1@0+ (1,0) [0|1] "" XXX
  SG_ CAN : 5|1@0+ (1,0) [0|1] "" XXX
+ SG_ DISTANCE_INC : 0|1@0+ (1,0) [0|1] "" XXX
+ SG_ DISTANCE_DEC : 15|1@0+ (1,0) [0|1] "" XXX
  SG_ STATIC_0 : 7|2@0+ (1,0) [0|7] "" XXX
  SG_ STATIC_1 : 10|7@0+ (1,0) [0|15] "" XXX
  SG_ MODE_LKAS : 11|1@0+ (1,0) [0|1] "" XXX

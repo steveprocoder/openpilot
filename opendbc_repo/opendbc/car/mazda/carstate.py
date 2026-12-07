@@ -44,6 +44,9 @@ class CarState(CarStateBase):
       self.shifter_values = can_define.dv["MANUAL_GEAR"]["GEAR"]
 
     self.crz_btns_counter = 0
+    self.crz_btns = None
+    self.cruise_button_held = False
+    self.cruise_speed_imperial = False
     self.acc_active_last = False
     # GEN2 standstill exactly as the panda judges it for HOLD/RESUME; unknown
     # until the first SPEED frame, so default to moving.
@@ -307,10 +310,27 @@ class CarState(CarStateBase):
     # Physical button events for the AOL intent owner. GEN2 has no stock button
     # event path of its own; the mapped Cancel is only produced once this car is
     # admitted to the AOL profile (alternative-experience 32).
+    crz_btns = cp.vl["CRZ_BTNS"]
     prev_cancel_button = self.cancel_button
-    self.cancel_button = cp.vl["CRZ_BTNS"]["CAN"]
-    ret.buttonEvents = (create_button_events(self.cancel_button, prev_cancel_button, {1: ButtonType.cancel})
-                        if aol_admitted(self.CP, marked_only=True) else [])
+    self.cancel_button = crz_btns["CAN"]
+    # Either distance button (DISTANCE_INC byte 0 bit 0, DISTANCE_DEC byte 1 bit 7,
+    # verified on a 2021 Mazda 3) is the wheel's distance button for StarPilot's
+    # short/long/very-long distance actions. Only the GEN2 DBC defines them; GEN3
+    # reads them as released.
+    prev_distance_button = self.distance_button
+    self.distance_button = int(bool(crz_btns.get("DISTANCE_INC", 0)) or bool(crz_btns.get("DISTANCE_DEC", 0)))
+    ret.buttonEvents = [
+      *(create_button_events(self.cancel_button, prev_cancel_button, {1: ButtonType.cancel})
+        if aol_admitted(self.CP, marked_only=True) else []),
+      *create_button_events(self.distance_button, prev_distance_button, {1: ButtonType.gapAdjustCruise}),
+    ]
+    # Dash speed sync copies the newest stock frame and must know when the driver
+    # is using any cruise button.
+    self.crz_btns = copy.copy(crz_btns)
+    self.crz_btns_counter = crz_btns["CTR"]
+    self.cruise_button_held = any(bool(crz_btns.get(name, 0)) for name in
+                                  ("CAN", "SET_P", "SET_M", "RES", "MODE_ACC", "MODE_LKAS", "DISTANCE_INC", "DISTANCE_DEC"))
+    self.cruise_speed_imperial = bool(cp.vl["SYSTEM_SETTINGS"]["IMPERIAL_UNIT"])
 
     self.cp = cp
     self.cp_cam = cp_cam

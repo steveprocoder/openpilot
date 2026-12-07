@@ -152,6 +152,10 @@ class TogglesLayoutMici(NavScroller):
     self._mazda_ti2_steer_feel = MazdaTi2SteerFeelToggle(ui_state.params)
     mazda_smooth_request = BigParamControl("smooth steering request", "MazdaSmoothSteerRequest",
                                            toggle_callback=restart_needed_callback)
+    mazda_dash_speed_sync = BigParamControl("dash speed sync (test)", "MazdaDashSpeedSync",
+                                            description="Tap SET+/SET- so the Mazda's set speed follows Speed Limit Control.\n" +
+                                                        "Your own cruise buttons win until the next new limit.",
+                                            toggle_callback=restart_needed_callback)
     lane_change_kick = BigParamControl("lane change kick", "LaneChangeKick",
                                        description="Give the start of a lane change a firmer push when the model begins too gently.\n" +
                                                    "First 1.5 s only; stops if you steer against it. Strength is in Galaxy.")
@@ -179,6 +183,7 @@ class TogglesLayoutMici(NavScroller):
       self._mazda_steer_gain,
       self._mazda_ti2_steer_feel,
       mazda_smooth_request,
+      mazda_dash_speed_sync,
     ])
 
     # Toggle lists
@@ -212,6 +217,8 @@ class TogglesLayoutMici(NavScroller):
     self._mazda_steer_gain.set_visible(_mazda_siglin_car)
     mazda_smooth_request.set_visible(_mazda_ti2_car)
     mazda_smooth_request.set_enabled(lambda: not ui_state.engaged)
+    mazda_dash_speed_sync.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda" and bool(int(ui_state.CP.flags) & 2))
+    mazda_dash_speed_sync.set_enabled(lambda: not ui_state.engaged)
     self._mazda_steer_gain.set_enabled(lambda: not ui_state.engaged)
     self._mazda_ti2_steer_feel.set_visible(_mazda_ti2_car)
     self._mazda_ti2_steer_feel.set_enabled(lambda: not ui_state.engaged)

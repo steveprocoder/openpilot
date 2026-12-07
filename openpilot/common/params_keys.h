@@ -21,6 +21,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"MazdaSteerTorqueScale", {PERSISTENT, FLOAT, "1.0"}},
     {"MazdaTi2SteerFeel", {PERSISTENT, FLOAT, "1.0"}},
     {"MazdaSmoothSteerRequest", {PERSISTENT, BOOL, "0"}},
+    {"MazdaDashSpeedSync", {PERSISTENT, BOOL, "0"}},
     {"LaneChangeKick", {PERSISTENT, BOOL, "0"}},
     {"LaneChangeKickStrength", {PERSISTENT, FLOAT, "0.8"}},
     {"WarningImmediateVolume", {PERSISTENT, INT}},

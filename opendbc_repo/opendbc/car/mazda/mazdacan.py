@@ -216,6 +216,34 @@ def synthesizes_longitudinal(CP, CC) -> bool:
   return bool(CP.openpilotLongitudinalControl and CC.longActive)
 
 
+GEN2_BUTTON_SET_PLUS = 1
+GEN2_BUTTON_SET_MINUS = 2
+
+
+def gen2_crz_btns_checksum(dat) -> int:
+  """CRZ_BTNS (0x9D) checksum: seed 0xA5 plus bytes 0..6 (verified on a 2021 Mazda 3)."""
+  return (0xA5 + sum(dat[:7])) & 0xFF
+
+
+def create_gen2_button_tap(packer, stock, button: int, bus: int):
+  """Copy the latest idle stock CRZ_BTNS frame with one SET+ or SET- tap added.
+
+  The panda accepts only this shape (safety/modes/mazda.h): every other bit equal to
+  a fresh stock frame in which no button is held. The DBC calls the checksum CHKSUM,
+  so the packer does not fill it; it is computed here.
+  """
+  values = dict(stock)
+  values["SET_P"] = int(button == GEN2_BUTTON_SET_PLUS)
+  values["SET_M"] = int(button == GEN2_BUTTON_SET_MINUS)
+  values["CTR"] = (int(stock["CTR"]) + 1) % 16
+  addr, dat, bus = packer.make_can_msg("CRZ_BTNS", bus, values)
+  dat = bytearray(dat)
+  if len(dat) != 8:
+    return None
+  dat[7] = gen2_crz_btns_checksum(dat)
+  return addr, bytes(dat), bus
+
+
 def create_acc_passthrough(packer, values):
   """Pack the stock ACC frame exactly as received, without HOLD/RESUME synthesis."""
   return packer.make_can_msg("ACC", 2, values)
