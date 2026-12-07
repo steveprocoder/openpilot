@@ -197,6 +197,9 @@ class Controls:
       settings_reader=(lambda: preferences.current.lane_change) if preferences is not None else None)
     self.lane_change_policy = self.lane_change_preferences.applied
     self.lane_change_smoother = LaneChangeSmoother()
+    from openpilot.starpilot.lateral.lane_change_kick import LaneChangeKick
+    self.lane_change_kick = LaneChangeKick(self.params)
+    self.lane_change_kick.refresh(force=True)
     self.lane_centering_host = LaneCenteringHost(
       self.params, settings_reader=(lambda: preferences.current.lane_centering) if preferences is not None else None,
     ) if lane_runtime_supported(self.CP) else None
@@ -723,6 +726,21 @@ class Controls:
       self.last_lane_centering_result = result
       if result.candidate_curvature is not None:
         new_desired_curvature = result.candidate_curvature
+    # Optional lane-change kick (off by default): tops up a gentle model start toward the
+    # target lane; the lane-change rate limit and curvature clip below still apply.
+    self.lane_change_kick.refresh()
+    new_desired_curvature = self.lane_change_kick.update(
+      active=bool(CC.latActive and CS.canValid and not CS.canTimeout and self.sm.all_checks(['modelV2']) and
+                  self.lane_change_policy.enabled),
+      lane_change_state=model_v2.meta.laneChangeState,
+      lane_change_direction=model_v2.meta.laneChangeDirection,
+      speed=CS.vEgo,
+      desired=new_desired_curvature,
+      steering_pressed=bool(CS.steeringPressed),
+      steering_torque=float(CS.steeringTorque),
+      left_blindspot=bool(CS.leftBlindspot),
+      right_blindspot=bool(CS.rightBlindspot),
+    )
     previous_curvature = self.desired_curvature
     turn_now_ns, turn_boot_ns, turn_skew_ns = paired_clocks_ns()
     intersection_turn = self.lane_change_smoother.turn_evidence.observe(

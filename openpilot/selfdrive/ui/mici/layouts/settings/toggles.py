@@ -152,6 +152,9 @@ class TogglesLayoutMici(NavScroller):
     self._mazda_ti2_steer_feel = MazdaTi2SteerFeelToggle(ui_state.params)
     mazda_smooth_request = BigParamControl("smooth steering request", "MazdaSmoothSteerRequest",
                                            toggle_callback=restart_needed_callback)
+    lane_change_kick = BigParamControl("lane change kick", "LaneChangeKick",
+                                       description="Give the start of a lane change a firmer push when the model begins too gently.\n" +
+                                                   "First 1.5 s only; stops if you steer against it. Strength is in Galaxy.")
 
     self._scroller.add_widgets([
       self._personality_toggle,
@@ -161,6 +164,7 @@ class TogglesLayoutMici(NavScroller):
       self._initial_cruise_speed,
       is_metric_toggle,
       ldw_toggle,
+      lane_change_kick,
       always_on_dm_toggle,
       self._rhd_toggle,
       record_front,

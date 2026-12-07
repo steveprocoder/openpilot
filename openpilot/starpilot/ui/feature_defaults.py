@@ -18,6 +18,7 @@ BOOL_DEFAULTS = {
   "GMPedalLongitudinal": False,
   "TorqueInterceptorEnabled": False, "RadarInterceptorEnabled": False, "NoMRCC": False,
   "NoFSC": False, "BlendedACC": True, "ManualTransmission": False, "MazdaSmoothSteerRequest": False,
+  "LaneChangeKick": False,
   "ForceStops": True, "AlwaysAllowUploads": False, "TurnAssist": True,
   "DriveModeProfiles": False, "DriveModeAcceleration": True, "DriveModeDeceleration": True,
   "SubaruAvhStartup": False,
@@ -52,6 +53,8 @@ FLOAT_SPECS = {
   # Mazda: TI2 steering feel (driver-torque assist multiplier) and steering gain (torque table scale).
   "MazdaTi2SteerFeel": (0.8, 1.5, 0.05, "x"),
   "MazdaSteerTorqueScale": (0.8, 1.5, 0.05, "x"),
+  # Lane-change kick: minimum sideways acceleration toward the target lane at the start of a change.
+  "LaneChangeKickStrength": (0.2, 1.0, 0.05, "m/s²"),
   "LaneCenterOffset": (-0.3, 0.3, 0.01, "m"),
   "LaneCenteringE2EAuthority": (0.0, 1.0, 0.05, "fraction"),
   "LaneCenteringStrength": (0.5, STRENGTH_MAX, 0.015, "fraction"),

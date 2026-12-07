@@ -1258,6 +1258,17 @@ class FeatureSettingsOwner:
     elif page == FeaturePage.LANE_CHANGE:
       title = "Lane Changes"
       rows.extend(self.lane_changes.rows(parked))
+      kick_allowed = self.authority("lane_change")
+      kick_enabled, _, _ = self._value("LaneChangeKick")
+      rows.append(self._bool_row("LaneChangeKick", "Lane Change Kick", kick_allowed,
+                                 reason="Gives the start of a lane change a firmer push when the driving model begins too gently. "
+                                        "Only for the first 1.5 seconds, only toward the new lane, and it stops if you steer against it "
+                                        "or a blind spot is detected. Applies within one second."))
+      kick_row = self._number_row("LaneChangeKickStrength", "Lane Change Kick Strength", kick_allowed and kick_enabled == "1",
+                                  level=SettingLevel.ADVANCED)
+      rows.append(replace(kick_row, reason=kick_row.reason or
+                          "Minimum sideways acceleration toward the new lane at the start of a lane change. "
+                          "The model usually pushes 0.5-0.8 on its own; the kick only adds when its strongest push so far is below this value."))
       rows.extend(self.conditional.rows(page, parked))
     elif page == FeaturePage.PROFILES:
       title = "Long Planner"
@@ -1614,6 +1625,8 @@ class FeatureSettingsOwner:
     elif key in ("TorqueInterceptorEnabled", "RadarInterceptorEnabled", "NoMRCC", "NoFSC", "BlendedACC", "ManualTransmission",
                  "MazdaTi2SteerFeel", "MazdaSteerTorqueScale", "MazdaSmoothSteerRequest"):
       source_key, group = key, "parked_preferences"
+    elif key in ("LaneChangeKick", "LaneChangeKickStrength"):
+      source_key, group = key, "lane_change"
     elif key in BOOL_DEFAULTS or key in FLOAT_SPECS or key in (*SOURCE_PRIORITY_KEYS, *ADVANCE_KEYS, 'SLCConfirmation', PEDAL_OVERRIDE_KEY):
       source_key = key
       long_key = (key in ("CustomPersonalities", "ForceStops", "ForceStopDistanceOffset", DOWNHILL_KEY, SURPLUS_KEY, *DRIVE_MODE_KEYS) or
