@@ -11,6 +11,7 @@ import queue
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from unittest import mock
+from contextlib import suppress
 
 from websocket import ABNF
 from websocket._exceptions import WebSocketConnectionClosedException
@@ -83,6 +84,10 @@ class TestAthenadMethods(OpenpilotTestCase):
     for k, v in self.default_params.items():
       self.params.put(k, v, block=True)
     self.params.put_bool("GsmMetered", True, block=True)
+    # Route files upload only for a route opened on the site; the tests' route is open.
+    with suppress(FileNotFoundError):
+      os.unlink(athenad._route_view_path())
+    athenad._record_route_view("2026-10-04--00-00-00")
 
     athenad.upload_queue = queue.PriorityQueue()
     athenad.cur_upload_items.clear()
@@ -391,6 +396,43 @@ class TestAthenadMethods(OpenpilotTestCase):
     for url in (f"{host}/0/rlog?sig=x", f"{host}/0/qlog.zst?sig=x", f"{host}/0/rlog#/rlog.zst", f"{host}/0/rlog?x=/rlog.zst"):
       resp = dispatcher["uploadFilesToUrls"]([{"fn": "2026-10-04--00-00-00--0/rlog", "url": url, "headers": {}}])
       assert resp == {'enqueued': 0, 'items': [], 'failed': ['2026-10-04--00-00-00--0/rlog']}
+
+  def test_upload_of_a_route_never_opened_is_refused(self, host):
+    # Konik's server asks for each segment's rlog after every drive without the route being opened.
+    self._create_file('rlog.zst', parent=os.path.join(Paths.log_root(), "000000a1--48de82f390--3"))
+    fn = "000000a1--48de82f390--3/rlog"
+    resp = dispatcher["uploadFilesToUrls"]([{"fn": fn, "url": f"{host}/3/rlog.zst?sig=x", "headers": {}}])
+    assert resp == {'enqueued': 0, 'items': [], 'failed': [fn]}
+    assert athenad.upload_queue.empty()
+
+  def test_upload_after_konik_opens_the_route(self, host):
+    # Konik sends the bare log id; comma connect sends "<dongle_id>|<log id>". Both open the route.
+    for route, log_id in (("000000a1--48de82f390", "000000a1--48de82f390"),
+                          ("0000000000000000|000000a2--08063d6dc5", "000000a2--08063d6dc5")):
+      path = self._create_file('fcamera.hevc', parent=os.path.join(Paths.log_root(), f"{log_id}--0"))
+      assert dispatcher["setRouteViewed"](route) == {"success": 1}
+      resp = dispatcher["uploadFilesToUrls"]([{"fn": f"{log_id}--0/fcamera.hevc", "url": f"{host}/{log_id}/0/fcamera.hevc", "headers": {},
+                                               "priority": 1, "allow_cellular": False}])
+      assert resp['enqueued'] == 1 and 'failed' not in resp
+      assert resp['items'][0]['path'] == path
+
+  def test_route_view_expires(self, host):
+    self._create_file('rlog.zst', parent=os.path.join(Paths.log_root(), "000000a1--48de82f390--0"))
+    dispatcher["setRouteViewed"]("000000a1--48de82f390")
+    later = time.monotonic() + athenad.ROUTE_VIEW_WINDOW_S + 10
+    with mock.patch.object(athenad.time, "monotonic", return_value=later):
+      resp = dispatcher["uploadFilesToUrls"]([{"fn": "000000a1--48de82f390--0/rlog", "url": f"{host}/0/rlog.zst", "headers": {}}])
+    assert resp['enqueued'] == 0
+
+  def test_files_outside_a_route_are_not_gated(self, host):
+    self._create_file('00000001--abcdef0123.zst', parent=os.path.join(Paths.log_root(), "boot"))
+    resp = dispatcher["uploadFilesToUrls"]([{"fn": "boot/00000001--abcdef0123.zst", "url": f"{host}/boot.zst", "headers": {}}])
+    assert resp['enqueued'] == 1
+
+  def test_set_route_viewed_rejects_malformed_routes(self):
+    for route in ("../etc", "000000a1", "000000a1--48de82f390--3", "x|000000a1--48de82f390"):
+      with self.assertRaises(TypeError):
+        dispatcher["setRouteViewed"](route)
 
   def test_upload_file_to_url_does_not_exist(self, host):
     not_exists_resp = dispatcher["uploadFileToUrl"]("does_not_exist.zst", "http://localhost:1238", {})

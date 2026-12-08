@@ -76,6 +76,15 @@ DEVICE_STATE_UPDATE_INTERVAL = 1.0  # in seconds
 DEFAULT_UPLOAD_PRIORITY = 99  # higher number = lower priority
 CLIP_CHUNK_SIZE = 512 * 1024
 
+# Konik's server asks for every segment's rlog right after each drive, one file per request, without the
+# route ever being opened on the site. An upload you ask for comes from the route's page, which calls
+# setRouteViewed first. So route files are only uploaded for a route opened within this window. The
+# views are kept in a shared-memory file, not in memory, because each connection runs in its own process;
+# the file is gone after a reboot, as are the monotonic times in it.
+ROUTE_VIEW_FILE = "athena_route_views.json"
+ROUTE_VIEW_WINDOW_S = 2 * 3600
+SEGMENT_DIR = re.compile(r'(.+)--\d+')
+
 SEND_PRIORITY_HIGH = 0
 SEND_PRIORITY_LOW = 1
 
@@ -723,15 +732,55 @@ def uploadFileToUrl(fn: str, url: str, headers: dict[str, str]) -> UploadFilesTo
   return response
 
 
+def _route_view_path() -> str:
+  return os.path.join(Paths.shm_path(), ROUTE_VIEW_FILE)
+
+
+def _route_view_times() -> dict[str, float]:
+  try:
+    with open(_route_view_path()) as f:
+      times = json.load(f)
+  except (OSError, ValueError):
+    return {}
+  if not isinstance(times, dict):
+    return {}
+  return {str(k): float(v) for k, v in times.items() if isinstance(v, (int, float))}
+
+
+def _record_route_view(route: str) -> None:
+  now = time.monotonic()
+  times = {k: v for k, v in _route_view_times().items() if 0 <= now - v <= ROUTE_VIEW_WINDOW_S}
+  times[re.split(r'[|_/]', route)[-1]] = now  # the log id, as in the segment directory name
+  path = _route_view_path()
+  temporary = f"{path}.{os.getpid()}.{threading.get_ident()}"
+  with open(temporary, 'w') as f:
+    json.dump(times, f)
+  os.replace(temporary, path)
+
+
+def _unviewed_route(fn: str, view_times: dict[str, float]) -> str | None:
+  """The route of a segment file whose route was not opened recently, else None (also for boot/, crash/)."""
+  match = SEGMENT_DIR.fullmatch(fn.split('/', 1)[0])
+  if match is None:
+    return None
+  viewed = view_times.get(match.group(1))
+  return None if viewed is not None and 0 <= time.monotonic() - viewed <= ROUTE_VIEW_WINDOW_S else match.group(1)
+
+
 @dispatcher.add_method(files_data=list_of(UPLOAD_FILE))
 def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlResponse:
   files = map(UploadFile.from_dict, files_data)
+  view_times = _route_view_times()
 
   items: list[UploadItemDict] = []
   failed: list[str] = []
+  unrequested: list[str] = []
   for file in files:
     if len(file.fn) == 0 or file.fn[0] == '/' or '..' in file.fn or len(file.url) == 0:
       failed.append(file.fn)
+      continue
+    if _unviewed_route(file.fn, view_times) is not None:
+      unrequested.append(file.fn)
       continue
 
     path = os.path.join(Paths.log_root(), file.fn)
@@ -767,6 +816,9 @@ def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlRespo
   UploadQueueCache.cache(upload_queue)
 
   resp: UploadFilesToUrlResponse = {"enqueued": len(items), "items": items}
+  if unrequested:
+    cloudlog.event("athena.uploadFilesToUrls.route_not_viewed", files=unrequested)
+    failed.extend(unrequested)
   if failed:
     cloudlog.event("athena.uploadFilesToUrls.failed", failed=failed, error=True)
     resp["failed"] = failed
@@ -808,8 +860,12 @@ def clearNavDestination() -> dict[str, int]:
   return {"success": 1}
 
 
-@dispatcher.add_method(route=regex(RE.ROUTE_NAME))
+# comma connect sends "<dongle_id>|<log id>"; Konik sends the bare log id ("000000a1--48de82f390"),
+# which the dongle-only validator rejected, so Konik's route views were never recorded.
+@dispatcher.add_method(route=either(regex(RE.ROUTE_NAME), regex(RE.LOG_ID)))
 def setRouteViewed(route: str) -> dict[str, int | str]:
+  _record_route_view(route)  # first: the upload gate must not depend on the list below
+
   # maintain a list of the last 10 routes viewed in connect
   params = Params()
 
