@@ -90,8 +90,13 @@ class TestOnroadAxes(unittest.TestCase):
     self.assertEqual(rgba(axis_status_color(self.state(False, False))), (18, 40, 57, 255))
 
   def test_subaru_armed_stop_has_distinct_standby_border_without_active_axes(self):
+    for brand in ('subaru', 'mazda'):
+      with self.subTest(brand=brand):
+        self._armed_stop_border(brand)
+
+  def _armed_stop_border(self, brand):
     self.ui.aol_runtime = True
-    self.ui.CP.brand = 'subaru'
+    self.ui.CP.brand = brand
     car = self.ui.sm['carState']
     car.vEgo, car.standstill, car.gearShifter = 0, True, 'drive'
     car.steerFaultTemporary = car.steerFaultPermanent = car.accFaulted = False

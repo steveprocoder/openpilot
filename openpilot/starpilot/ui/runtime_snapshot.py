@@ -793,7 +793,9 @@ class RuntimeSnapshotAdapter:
           (car_speed is not None and car_speed <= min_steer_speed)
         )
     else:
-      armed_at_stop = bool(aol_latched and cp is not None and getattr(cp, 'brand', '') == 'subaru' and display_car_valid and
+      # Subaru and Mazda pause AOL steering at a standstill (Mazda: panda's vehicle_moving
+      # gate) and resume it on their own when moving; show that as armed, not disengaged.
+      armed_at_stop = bool(aol_latched and cp is not None and getattr(cp, 'brand', '') in ('subaru', 'mazda') and display_car_valid and
                            display_car.standstill and str(display_car.gearShifter) == 'drive' and
                            not display_car.steerFaultTemporary and not display_car.steerFaultPermanent and not display_car.accFaulted)
     drive_mode_source = display_message(sm, 'starpilotCarState', now_ns, after_frame=after) if started else None

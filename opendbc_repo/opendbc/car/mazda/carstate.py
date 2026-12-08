@@ -14,6 +14,10 @@ ButtonType = structs.CarState.ButtonEvent.Type
 
 DASHBOARD_CARS = frozenset(CAR)
 
+# Manual GEN2 roll-back filter (see update_gen2).
+MANUAL_REVERSE_CONFIRM_S = 1.5
+MANUAL_REVERSE_IMMEDIATE_SPEED = 0.5  # m/s
+
 
 class DashboardCameraParser(CANParser):
   def __init__(self, dbc_name):
@@ -43,6 +47,8 @@ class CarState(CarStateBase):
     if CP.flags & MazdaSafetyFlags.MANUAL_TRANSMISSION and "MANUAL_GEAR" in can_define.dv:
       self.shifter_values = can_define.dv["MANUAL_GEAR"]["GEAR"]
 
+    # Manual GEN2: consecutive frames MANUAL_GEAR has read reverse (see update_gen2).
+    self.manual_reverse_frames = 0
     self.crz_btns_counter = 0
     self.crz_btns = None
     self.cruise_button_held = False
@@ -270,6 +276,20 @@ class CarState(CarStateBase):
       # depend on the drivetrain, so neutral counts as Drive; only reverse is reported as such.
       # Panda applies the same rule to its gear source (mazda_stock_aol.h, MANUAL_GEAR).
       ret.gearShifter = {0: GearShifter.drive, 1: GearShifter.drive, 2: GearShifter.reverse}.get(can_gear, GearShifter.unknown)
+      # The "reverse" reading follows the wheels rolling backward (byte 4 reads 0xAA, all wheels
+      # backward, vs 0x55 forward), not the lever: in drive 9f it read reverse for 0.6-0.9 s
+      # three times while stopped in neutral on the brake, each a small roll-back, and the
+      # reverseGear event cleared AOL. Real reversing held it for 2.2 s and more. Report reverse
+      # once it has held for MANUAL_REVERSE_CONFIRM_S, or at once above walking pace. Panda keeps
+      # its own undebounced rule (mazda_stock_aol.h) and withholds steering for the whole
+      # roll-back, so this only stops a roll-back from disengaging AOL.
+      if ret.gearShifter == GearShifter.reverse:
+        self.manual_reverse_frames += 1
+        if (self.manual_reverse_frames * DT_CTRL < MANUAL_REVERSE_CONFIRM_S and
+            abs(ret.vEgo) < MANUAL_REVERSE_IMMEDIATE_SPEED):
+          ret.gearShifter = GearShifter.drive
+      else:
+        self.manual_reverse_frames = 0
     else:
       ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(can_gear, None))
     ret.gasPressed = cp_cam.vl["ENGINE_DATA"]["PEDAL_GAS"] > 0
