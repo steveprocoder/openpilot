@@ -36,7 +36,7 @@ class CarController(CarControllerBase):
     # (starpilot/car/mazda/dash_speed_sync.py); it is sent once, right after the
     # next stock CRZ_BTNS frame, as a copy of that frame.
     self.dash_sync_command = 0
-    self.dash_sync_bus = 2
+    self.dash_sync_bus = 0
     self.dash_sync_command_ns = 0
     self.dash_sync_sent_ns = 0
     self.crz_btns_counter_last = None
@@ -56,7 +56,7 @@ class CarController(CarControllerBase):
       return None
     state = CS.out
     if (not CC.longActive or not self.CP.openpilotLongitudinalControl or state.gasPressed or state.brakePressed or
-        state.standstill or not state.cruiseState.enabled or CS.cruise_button_held or self.dash_sync_bus not in (0, 2)):
+        state.standstill or not state.cruiseState.enabled or CS.cruise_button_held or self.dash_sync_bus != 0):
       self.dash_sync_command = 0
       return None
     self.dash_sync_command = 0

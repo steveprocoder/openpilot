@@ -11,22 +11,28 @@ from openpilot.starpilot.conditional_mode.ui_action import fresh_service
 
 
 SCREEN_OFF_ACTION = 15
+# DistanceMinusButtonControl only: the second distance button keeps acting as the first.
+SAME_AS_DISTANCE_ACTION = 16
 ACTIONS = {
   "Off": 0, "Cycle personality": 1, "Force coast": 2, "Pause steering": 3, "Pause longitudinal": 4,
   "Experimental override": 5, "Traffic mode": 6, "Switchback Mode": 7, "Bookmark": 8,
   "Toggle AOL": 9, "Adopt speed limit": 10, "Quick Select 1": 11, "Quick Select 2": 12,
   "Quick Select 3": 13, "Pulse and glide": 14, "Toggle Screen Off": SCREEN_OFF_ACTION,
+  "Same as Distance+": SAME_AS_DISTANCE_ACTION,
 }
 ACTION_VALUES = frozenset(str(value).encode() for value in ACTIONS.values())
 KEYS = ("LKASButtonControl", "MainCruiseButtonControl", "DistanceButtonControl", "LongDistanceButtonControl",
         "VeryLongDistanceButtonControl", "CancelButtonControl", "LongCancelButtonControl", "VeryLongCancelButtonControl",
         "ModeButtonControl", "LongModeButtonControl", "VeryLongModeButtonControl", "StarButtonControl",
-        "LongStarButtonControl", "VeryLongStarButtonControl", "LeftPaddleButtonControl")
+        "LongStarButtonControl", "VeryLongStarButtonControl", "LeftPaddleButtonControl", "DistanceMinusButtonControl")
 PADDLE_KEY = "LeftPaddleButtonControl"
+# Mazda GEN2 DISTANCE-: one action on release; SAME_AS_DISTANCE_ACTION keeps it a distance button.
+DISTANCE_MINUS_KEY = "DistanceMinusButtonControl"
 LIFETIME_NS = 250_000_000
 SESSION = re.compile(r"[0-9a-f]{32}\Z")
 DELIVERED_ACTIONS = frozenset((1, 2, 5, 6, 7, 8, 10, 11, 12, 13, 14, SCREEN_OFF_ACTION))
-DEFAULTS = {"DistanceButtonControl": 1, "LongDistanceButtonControl": 5, "VeryLongDistanceButtonControl": 6}
+DEFAULTS = {"DistanceButtonControl": 1, "LongDistanceButtonControl": 5, "VeryLongDistanceButtonControl": 6,
+            DISTANCE_MINUS_KEY: SAME_AS_DISTANCE_ACTION}
 BUTTON_KEYS = {
   Button.LKAS: (KEYS[0],), Button.DISTANCE: KEYS[2:5], Button.MODE: KEYS[8:11], Button.CUSTOM: KEYS[11:14],
 }
@@ -44,6 +50,9 @@ def button_reported(cp, key):
   if key == PADDLE_KEY:
     from opendbc.car.hyundai.left_paddle import has_left_paddle
     return has_left_paddle(cp)
+  if key == DISTANCE_MINUS_KEY:
+    from openpilot.starpilot.car.mazda.distance_minus import supported
+    return supported(cp)
   brand = cp.brand
   if key not in KEYS[:8]:
     return True  # Physical media rows have their separate receiver contract.
@@ -155,6 +164,7 @@ class WheelPublisher:
     self.mapping = None
     self.paddle_held = False
     self.paddle_armed = False
+    self.distance_minus_held = False
     self.last_heartbeat = 0
     self.checked_ns = 0
     self.media_sample_state = None
@@ -206,7 +216,7 @@ class WheelPublisher:
       self.cancel_tracker = ButtonTracker()
       self.main_tracker = ButtonTracker()
       self.mapping = None
-      self.paddle_held = self.paddle_armed = False
+      self.paddle_held = self.paddle_armed = self.distance_minus_held = False
       return ()
     if not self.initial_axis_read:
       self.axis_keys = {key for key, action in mapping.items() if action in (3, 4, 9)}
@@ -215,7 +225,7 @@ class WheelPublisher:
       self.tracker = ButtonTracker()
       self.cancel_tracker = ButtonTracker()
       self.main_tracker = ButtonTracker()
-      self.paddle_held = self.paddle_armed = False
+      self.paddle_held = self.paddle_armed = self.distance_minus_held = False
       self.drive, self.mapping = drive_id, mapping
     gestures = [(key_for(gesture), gesture) for gesture in self.tracker.observe(
       state, media if ioniq6_media_eligible(cp) else None)]
@@ -257,6 +267,16 @@ class WheelPublisher:
                 key not in self.axis_keys and button_reported(cp, key) and mapping[key] in DELIVERED_ACTIONS and
                 (key != "MainCruiseButtonControl" or mapping[key] == 10)]
     commands.extend(paddle_commands)
+    for event in state.buttonEvents:
+      if event.type != structs.CarState.ButtonEvent.Type.altButton3:
+        continue
+      if event.pressed:
+        self.distance_minus_held = True
+      elif self.distance_minus_held:
+        self.distance_minus_held = False
+        if (DISTANCE_MINUS_KEY not in blocked_keys and button_reported(cp, DISTANCE_MINUS_KEY) and
+            mapping[DISTANCE_MINUS_KEY] in DELIVERED_ACTIONS):
+          commands.append((DISTANCE_MINUS_KEY, mapping[DISTANCE_MINUS_KEY]))
     if commands and not audit:
       current = capture(params)
       self.checked_ns = now_ns

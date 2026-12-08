@@ -65,6 +65,7 @@ class CarState(CarStateBase):
     self.steer_torque_samples = deque(maxlen=getattr(self.params, "STEER_PRESSED_SAMPLES", 1))
 
     self.distance_button = 0
+    self.distance_minus_button = 0
     self.accel_button = 0
     self.decel_button = 0
     self.cancel_button = 0
@@ -333,16 +334,20 @@ class CarState(CarStateBase):
     crz_btns = cp.vl["CRZ_BTNS"]
     prev_cancel_button = self.cancel_button
     self.cancel_button = crz_btns["CAN"]
-    # Either distance button (DISTANCE_INC byte 0 bit 0, DISTANCE_DEC byte 1 bit 7,
-    # verified on a 2021 Mazda 3) is the wheel's distance button for StarPilot's
-    # short/long/very-long distance actions. Only the GEN2 DBC defines them; GEN3
-    # reads them as released.
+    # DISTANCE+ (byte 0 bit 0) is the wheel's distance button (gapAdjustCruise) for StarPilot's
+    # short/long/very-long distance actions. DISTANCE- (byte 1 bit 7) is reported separately as
+    # altButton3; card turns it back into gapAdjustCruise unless the driver gave it its own
+    # action (starpilot/car/mazda/distance_minus.py). Both verified on a 2021 Mazda 3. Only the
+    # GEN2 DBC defines them; GEN3 reads them as released.
     prev_distance_button = self.distance_button
-    self.distance_button = int(bool(crz_btns.get("DISTANCE_INC", 0)) or bool(crz_btns.get("DISTANCE_DEC", 0)))
+    prev_distance_minus_button = self.distance_minus_button
+    self.distance_button = int(bool(crz_btns.get("DISTANCE_INC", 0)))
+    self.distance_minus_button = int(bool(crz_btns.get("DISTANCE_DEC", 0)))
     ret.buttonEvents = [
       *(create_button_events(self.cancel_button, prev_cancel_button, {1: ButtonType.cancel})
         if aol_admitted(self.CP, marked_only=True) else []),
       *create_button_events(self.distance_button, prev_distance_button, {1: ButtonType.gapAdjustCruise}),
+      *create_button_events(self.distance_minus_button, prev_distance_minus_button, {1: ButtonType.altButton3}),
     ]
     # Dash speed sync copies the newest stock frame and must know when the driver
     # is using any cruise button.

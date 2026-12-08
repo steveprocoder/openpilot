@@ -119,7 +119,7 @@ class TestMazdaTorqueInterceptorSafety(TestMazdaSafety):
 
 class TestMazda2019Safety(common.CarSafetyTest, common.DriverTorqueSteeringSafetyTest):
   """Gen2 (2019+ Mazda 3, CX-30, CX-50) with Torque Interceptor 2."""
-  TX_MSGS = [[0x249, 1], [0x220, 2], [0x9D, 0], [0x9D, 2]]
+  TX_MSGS = [[0x249, 1], [0x220, 2], [0x9D, 0]]
   STANDSTILL_THRESHOLD = .1
   RELAY_MALFUNCTION_ADDRS = {2: (0x220,)}
   FWD_BLACKLISTED_ADDRS = {0: [0x220]}
@@ -942,7 +942,7 @@ class TestMazda2019Safety(common.CarSafetyTest, common.DriverTorqueSteeringSafet
     self._rx(make_msg(0, 0x9D, dat=stock if stock is not None else self._btns()))
     self.safety.set_controls_allowed(controls)
 
-  def _tx_btns(self, dat, bus=2):
+  def _tx_btns(self, dat, bus=0):
     return self._tx(make_msg(bus, 0x9D, dat=dat))
 
   def test_btns_real_capture(self):
@@ -958,16 +958,23 @@ class TestMazda2019Safety(common.CarSafetyTest, common.DriverTorqueSteeringSafet
       self._btns_ready(stock=self._btns(counter=(dat[6] - 1) & 0x0F))
       self.assertEqual(allowed, self._tx_btns(dat), pressed)
 
-  def test_btns_set_taps_allowed_on_both_relay_sides(self):
+  def test_btns_set_taps_allowed_on_vehicle_bus(self):
     self._btns_ready()
-    for bus in (0, 2):
-      for press in (0x10, 0x08):
-        for counter in (4, 0):
-          self.assertTrue(self._tx_btns(self._btns(b0=0xC0 | press, counter=counter), bus=bus), (bus, press, counter))
+    for press in (0x10, 0x08):
+      for counter in (4, 0):
+        self.assertTrue(self._tx_btns(self._btns(b0=0xC0 | press, counter=counter)), (press, counter))
+
+  def test_btns_hold_is_a_copy_after_every_stock_frame(self):
+    # Dash sync holds SET+ by sending a pressed copy after each idle stock frame (10 Hz).
+    self._btns_ready()
+    for counter in range(3, 13):
+      self._rx(make_msg(0, 0x9D, dat=self._btns(counter=counter & 0x0F)))
+      self.assertTrue(self._tx_btns(self._btns(b0=0xD0, counter=(counter + 1) & 0x0F)), counter)
 
   def test_btns_wrong_bus_rejected(self):
     self._btns_ready()
-    self.assertFalse(self._tx_btns(self._btns(b0=0xD0, counter=4), bus=1))
+    for bus in (1, 2):
+      self.assertFalse(self._tx_btns(self._btns(b0=0xD0, counter=4), bus=bus), bus)
 
   def test_btns_only_one_set_tap(self):
     self._btns_ready()

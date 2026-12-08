@@ -281,6 +281,7 @@ struct CarState {
       setCruise @9;
       resumeCruise @10;
       gapAdjustCruise @11;
+      altButton3 @12;  # Mazda GEN2 DISTANCE- when it has its own wheel action
     }
   }
 

@@ -53,9 +53,10 @@ def context(tmp_path):
 
 def test_exact_catalog_and_missing_vs_saved_off(context):
   params, _ = context
-  assert sorted(ACTIONS.values()) == list(range(16))
+  assert sorted(ACTIONS.values()) == list(range(17))
   assert ACTIONS["Toggle Screen Off"] == SCREEN_OFF_ACTION
-  assert len(KEYS) == 15
+  assert len(KEYS) == 16
+  assert capture(params)['DistanceMinusButtonControl'] == 16  # Same as Distance+
   assert capture(params)['DistanceButtonControl'] == 1
   assert capture(params)['LongDistanceButtonControl'] == 5
   assert capture(params)['VeryLongDistanceButtonControl'] == 6

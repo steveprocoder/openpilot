@@ -4,7 +4,8 @@ from openpilot.starpilot.aol.vehicle import policy_for
 from openpilot.starpilot.conditional_mode.manual import ioniq6_media_eligible
 from openpilot.starpilot.feature_capabilities import lateral_supported
 from openpilot.starpilot.controllers.wheel_actions import (
-  ACTIONS, ACTION_VALUES, DEFAULTS, KEYS, PADDLE_KEY, SCREEN_OFF_ACTION, button_reported, eligible, paddle_bookmark_available,
+  ACTIONS, ACTION_VALUES, DEFAULTS, DISTANCE_MINUS_KEY, KEYS, PADDLE_KEY, SAME_AS_DISTANCE_ACTION, SCREEN_OFF_ACTION,
+  button_reported, eligible, paddle_bookmark_available,
 )
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
@@ -14,7 +15,8 @@ from openpilot.starpilot.ui.feature_settings_state import FeatureRow
 PREFIX = "wheel:"
 LABELS = ("LKAS press", "Main cruise press", "Distance short press", "Distance long press", "Distance very long press",
           "Cancel short press", "Cancel long press", "Cancel very long press", "MODE press", "MODE long press",
-          "MODE very long press", "Star button", "Star long press", "Star very long press", "Left paddle press")
+          "MODE very long press", "Star button", "Star long press", "Star very long press", "Left paddle press",
+          "Distance- press")
 
 
 class WheelFeature:
@@ -60,6 +62,16 @@ class WheelFeature:
       return ()
     if key == PADDLE_KEY:
       return ("Off", "Bookmark") if paddle_bookmark_available(self.owner.params, cp) else ()
+    if key == DISTANCE_MINUS_KEY:
+      if not button_reported(cp, key):
+        return ()
+      # One action on release. Axis pause / AOL toggles stay on the distance rows (intent-owned).
+      codes = {0, 8, 11, 12, 13, SCREEN_OFF_ACTION, SAME_AS_DISTANCE_ACTION}
+      if self.owner.longitudinal_available():
+        codes.update((1, 2, 5, 6, 10, 14))
+      if lateral_supported(cp):
+        codes.add(7)
+      return tuple(label for label, code in ACTIONS.items() if code in codes)
     policy = self._policy(cp)
     if self.fixed_role(cp, key, policy) is not None:
       return ()
@@ -137,6 +149,9 @@ class WheelFeature:
                              reason=(("When AOL is enabled, this button can still toggle it by default. Using only the other button " +
                                       "requires assigning Toggle AOL to it and restarting.") if key == KEYS[1] and implicit_toggle and raw == b"0" else
                                      "Bookmark on release. Available while Left Paddle Longitudinal Pause is Off." if key == PADDLE_KEY else
+                                     ("The wheel's DISTANCE- button. \"Same as Distance+\" keeps both distance buttons on the " +
+                                      "Distance press rows above; any other choice runs on release and frees DISTANCE- from " +
+                                      "long presses.") if key == DISTANCE_MINUS_KEY else
                                      ("Off clears the LKAS assignment. " if key == KEYS[0] else
                                       "Off adds no action to the vehicle's existing button behavior. ") +
                                      "Axis pause and AOL assignments apply after restarting. Other actions can apply this drive. " +

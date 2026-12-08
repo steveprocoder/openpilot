@@ -28,7 +28,7 @@
 #define MAZDA_2019_CRUISE         0x44AU  // main bus. DBC: CRUISE_STATE
 #define MAZDA_2019_SPEED          0x217U  // camera bus. DBC: SPEED
 #define MAZDA_2019_STEER_TORQUE   0x24BU  // aux bus. DBC: TI_FEEDBACK
-#define MAZDA_2019_CRZ_BTNS       0x9DU   // rx on main tx on camera. DBC: CRZ_BTNS
+#define MAZDA_2019_CRZ_BTNS       0x9DU   // rx and GEN2 dash-sync tx on main. DBC: CRZ_BTNS
 #define MAZDA_2019_ACC            0x220U  // main bus. DBC: ACC
 #define MAZDA_TI_LKAS             0x249U
 /************* GEN3 msgs *************/
@@ -524,10 +524,9 @@ static bool mazda_tx_hook(const CANPacket_t *msg) {
     }
   }
 
-  // GEN2 SET+/SET- for dash speed sync. Both sides of the relay are permitted
-  // while the bus the stock cruise module listens on is being established.
-  if (mazda_gen2 && (msg->addr == MAZDA_2019_CRZ_BTNS) &&
-      ((msg->bus == (unsigned char)MAZDA_MAIN) || (msg->bus == (unsigned char)MAZDA_CAM))) {
+  // GEN2 SET+/SET- for dash speed sync. The stock cruise module acts on frames on the
+  // vehicle side (bus 0) only: logged camera-side (bus 2) taps never moved the set speed.
+  if (mazda_gen2 && (msg->addr == MAZDA_2019_CRZ_BTNS) && (msg->bus == (unsigned char)MAZDA_MAIN)) {
     if (!mazda_gen2_button_press_allowed(msg->data)) {
       tx = false;
     }
@@ -580,7 +579,7 @@ static safety_config mazda_init(uint16_t param) {
                                   {MAZDA_RADAR_499, 0, 8, .check_relay = true}};
 
   static const CanMsg MAZDA_2019_TX_MSGS[] = {{MAZDA_TI_LKAS, 1, 8, .check_relay = false}, {MAZDA_2019_ACC, 2, 8, .check_relay = true},
-                                              {MAZDA_2019_CRZ_BTNS, 0, 8, .check_relay = false}, {MAZDA_2019_CRZ_BTNS, 2, 8, .check_relay = false}};
+                                              {MAZDA_2019_CRZ_BTNS, 0, 8, .check_relay = false}};
   // GEN3 is lateral-only: no openpilot longitudinal, so 0x220 is never TX-allowed
   static const CanMsg MAZDA_2023_TX_MSGS[] = {{MAZDA_TI_LKAS, 1, 8, .check_relay = false}};
 

@@ -207,6 +207,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LongModeButtonControl", {PERSISTENT, INT, "0"}},
     {"VeryLongModeButtonControl", {PERSISTENT, INT, "0"}},
     {"LeftPaddleButtonControl", {PERSISTENT, INT, "0"}},
+    {"DistanceMinusButtonControl", {PERSISTENT, INT, "16"}},
     {"StarButtonControl", {PERSISTENT, INT, "0"}},
     {"LongStarButtonControl", {PERSISTENT, INT, "0"}},
     {"VeryLongStarButtonControl", {PERSISTENT, INT, "0"}},

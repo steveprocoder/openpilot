@@ -372,6 +372,8 @@ class Car:
     self.redneck_cruise = configure(self, subscribed_services)
     from openpilot.starpilot.car.mazda.dash_speed_sync import configure as configure_mazda_dash_speed_sync
     self.mazda_dash_speed_sync = configure_mazda_dash_speed_sync(self)
+    from openpilot.starpilot.car.mazda.distance_minus import configure as configure_mazda_distance_minus
+    self.mazda_distance_minus = configure_mazda_distance_minus(self)
     self.learning_stamp_observer = None
     self.learning_send_mono_ns = self.learning_send_committed_mono_ns = 0
     self.learning_car_state_source_ns = 0
@@ -496,6 +498,10 @@ class Car:
 
     observe_controller_can(self.CI, can_list)
     CS = self.CI.update(can_list)
+    distance_minus = getattr(self, 'mazda_distance_minus', None)
+    if distance_minus is not None:
+      # Before any button consumer: DISTANCE- either joins the distance button or keeps its own action.
+      distance_minus.route(CS, self.params)
     self.RI.v_ego = CS.vEgo   # the Honda Bosch-A decoder bounds a reversing coast with it
     from openpilot.starpilot.car.gm.aol import f1_conventional_lateral_owner
     cancel_boot_ns = (time.clock_gettime_ns(time.CLOCK_BOOTTIME)
