@@ -67,6 +67,11 @@ class CarController(CarControllerBase):
 
 
 
+  def _driver_opposes(self, new_torque, CS) -> bool:
+    """GEN2/GEN3: the driver is overriding (steeringPressed) in the opposite direction to new_torque."""
+    return bool(self.CP.flags & (MazdaSafetyFlags.GEN2 | MazdaSafetyFlags.GEN3) and CS.out.steeringPressed and
+                new_torque * CS.out.steeringTorque < 0)
+
   def update(self, CC, CS, now_nanos):
     _projection = self.learning_projection_observer
     if _projection is not None:
@@ -89,12 +94,18 @@ class CarController(CarControllerBase):
       new_torque = int(round(CC.actuators.torque * self.ccp.STEER_MAX))
       if _projection is not None:
         _projection.input(new_torque, self.ccp.STEER_MAX, self.apply_torque_last, CS.out.steeringTorque, self.ccp, limiter='driver')
+      if self._driver_opposes(new_torque, CS):
+        # Yield to a driver steering against the request: the target becomes 0 and the
+        # usual STEER_DELTA_DOWN rate limit ramps the assist out (from MoreTore 774f856d4a).
+        new_torque = 0
       if steer_requested:
         apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last,
                                                         CS.out.steeringTorque, self.ccp)
       if self.CP.flags & MazdaSafetyFlags.TORQUE_INTERCEPTOR:
         if CS.ti_lkas_allowed:
           ti_new_torque = int(round(CC.actuators.torque * self.ccp.STEER_MAX))
+          if self._driver_opposes(ti_new_torque, CS):
+            ti_new_torque = 0
           ti_apply_torque = apply_driver_steer_torque_limits(ti_new_torque, self.apply_torque_last,
                                                     CS.out.steeringTorque, self.ccp)
 

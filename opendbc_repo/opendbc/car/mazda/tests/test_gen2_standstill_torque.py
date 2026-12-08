@@ -43,7 +43,7 @@ class Rig:
     cc.latActive = lat_active
     cc.actuators.torque = TORQUE
     cs = SimpleNamespace(out=structs.CarState(standstill=standstill, vEgo=0.0 if standstill else 5.0),
-                         cam_lkas={}, acc={}, acc_standstill=standstill,
+                         cam_lkas={}, acc={}, crz_btns=None, crz_btns_counter=0, acc_standstill=standstill,
                          steer_release_speed=standstill if release_speed is None else release_speed)
     actuators, sends = self.ctl.update(cc.as_reader(), cs, 0)
     dat = next(bytes(d) for a, d, b in sends if a == 0x249 and b == 1)
