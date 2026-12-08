@@ -34,6 +34,9 @@ SOCKET_PATH = starpilot_storage_root() / 'maps/operations.sock'
 MAX_REQUEST = 4096
 MAX_STATUS = 4096
 MAX_CATALOG = 65536
+# mapd --snapshot-catalog takes 5.6-5.8 s on a comma 4 (measured 2026-12-08), so the old 5 s limit always
+# failed with package_unavailable. The rows are cached after the first success.
+CATALOG_TIMEOUT_S = 20
 MAX_REGION_GROUPS = 1024
 MAX_TRANSFER_BYTES = 8 * 1024**3
 MAX_NEW_DISK_BYTES = 16 * 1024**3
@@ -279,7 +282,7 @@ def cached_package_ready() -> bool:
 def _catalog() -> list[dict]:
   try:
     completed = subprocess.run([str(shadow.PROVIDER_BINARY), '--snapshot-catalog'], capture_output=True,
-                               timeout=5, check=True)
+                               timeout=CATALOG_TIMEOUT_S, check=True)
     if len(completed.stdout) > MAX_CATALOG or len(completed.stderr) > MAX_STATUS:
       raise ValueError('catalog output exceeds bound')
     rows = json.loads(completed.stdout, object_pairs_hook=_unique_object)
