@@ -27,7 +27,13 @@ MAX_SPEED_MPS = 70.0
 # Route bytes are processed one bounded segment at a time, never concatenated.
 # Admit long recordings above the old 256 MiB cap without unbounded offroad work.
 MAX_ROUTE_COMPRESSED_BYTES = 1024 * 1024 * 1024
-ANALYSIS_VERSION = 9  # 9: upstream 8 + accept one forward clock correction (stale clock at cold boot)
+ANALYSIS_VERSION = 10  # 9: upstream 8 + accept one forward clock correction (stale clock at cold boot)
+                       # 10: car-off edges (invalid carState at the start/end of a drive) are clipped, not gaps
+# When the car switches off its CAN stops, so carState is logged invalid for the ~5 s until the device sees
+# ignition off, while selfdriveState carries on (every drive on a Mazda 3 GEN2, Dec 2026). The same happens
+# before CAN is up at the start. Such an edge, if unbroken and no longer than this, ends (or starts) the drive
+# at the last (first) valid carState instead of making the whole route "missing or gapped".
+CAR_OFF_EDGE_MAX_SECONDS = 30.0
 MAX_MODEL_METADATA_SECONDS = 4.0
 DISTRACTED_EVENT = 'driverDistracted2'
 UNRESPONSIVE_EVENT = 'driverUnresponsive3'
@@ -357,6 +363,9 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
 
     first_car = last_car = first_state = last_state = None
     previous_car = previous_state = None
+    # Every carState, valid or not: an unbroken invalid run at either edge is the car being off.
+    first_car_any = last_car_any = None
+    lead_broken = tail_broken = False
     control_samples = ControlSamples()
     distance = engaged = 0.0
     car_pairs = state_pairs = 0
@@ -407,6 +416,13 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
         stamp = int(event.logMonoTime)
         if kind == 'carControl':
           control_samples.append(stamp, bool(event.valid), bool(event.carControl.latActive and not event.carControl.enabled))
+        if kind == 'carState' and stamp > 0:
+          broken = last_car_any is not None and (stamp - last_car_any) / 1e9 > MAX_PAIR_SECONDS
+          if first_car is None:
+            lead_broken = lead_broken or broken
+          tail_broken = False if event.valid else (tail_broken or broken)
+          first_car_any = stamp if first_car_any is None else first_car_any
+          last_car_any = stamp
         if stamp <= 0 or not event.valid:
           continue
         if kind == 'clocks':
@@ -512,6 +528,14 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
       raise _Incomplete('Route has no observed duration')
     first = min(first_car, first_state)
     last = max(last_car, last_state)
+    edge_ns = CAR_OFF_EDGE_MAX_SECONDS * 1e9
+    pair_ns = MAX_PAIR_SECONDS * 1e9
+    if (first_car - first > pair_ns and not lead_broken and first_car_any is not None and
+        first_car_any - first <= pair_ns and first_car - first <= edge_ns):
+      first = first_car  # carState invalid until the car's CAN came up
+    if (last - last_car > pair_ns and not tail_broken and last_car_any is not None and
+        last - last_car_any <= pair_ns and last - last_car <= edge_ns):
+      last = last_car  # the car switched off: carState invalid until the device saw ignition off
     if last <= first:
       raise _Incomplete('Route has no observed duration')
     duration = (last - first) / 1e9

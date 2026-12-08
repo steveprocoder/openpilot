@@ -27,6 +27,21 @@ class LateralStatsTest(unittest.TestCase):
     self.assertIsNone(aol_statistics(samples, 1_000_000_000, 3_000_000_000)['aolSeconds'])
     self.assertIsNone(aol_statistics(samples, 2_500_000_000, 4_500_000_000)['aolSeconds'])
 
+  def test_invalid_samples_outside_the_span_are_ignored(self):
+    # The analyser clips a car-off edge off the span; carControl there is invalid (CAN down).
+    samples = [(500_000_000, False, False), (900_000_000, True, True), (1_500_000_000, True, False),
+               (1_900_000_000, True, True), (2_300_000_000, False, False), (2_700_000_000, False, False)]
+    self.assertEqual(aol_statistics(samples, 1_000_000_000, 2_000_000_000), {'aolSeconds': 0.6, 'aolPercent': 60.0})
+
+  def test_invalid_sample_inside_the_span_is_still_unknown(self):
+    samples = [(1_000_000_000, True, True), (1_400_000_000, False, False), (2_000_000_000, True, True)]
+    self.assertIsNone(aol_statistics(samples, 1_000_000_000, 2_000_000_000)['aolSeconds'])
+
+  def test_invalid_tail_after_a_stale_sample_is_unknown(self):
+    # The last valid sample must still reach the end of the span.
+    samples = [(1_000_000_000, True, True), (1_500_000_000, True, True), (3_000_000_000, False, False)]
+    self.assertIsNone(aol_statistics(samples, 1_000_000_000, 3_000_000_000)['aolSeconds'])
+
   def test_observed_inactive_control_is_zero(self):
     samples = [(1_000_000_000, True, False), (2_000_000_000, True, False)]
     self.assertEqual(aol_statistics(samples, 1_000_000_000, 2_000_000_000), {'aolSeconds': 0.0, 'aolPercent': 0.0})

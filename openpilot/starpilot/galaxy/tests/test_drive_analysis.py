@@ -481,6 +481,41 @@ class DriveAnalysisTest(unittest.TestCase):
     self.assertTrue(result['complete'], result)
     self.assertEqual(result['model'], 'Small model (identity not recorded)')
 
+  def car_off_route(self, end_s, *, invalid):
+    """10 Hz samples to end_s; carState and carControl are invalid (car CAN down) where invalid(seconds)."""
+    events = []
+    for index in range(round(end_s * 10) + 1):
+      stamp = BASE + index * 100_000_000
+      car, control = event('carState', stamp, vEgo=10), event('carControl', stamp, latActive=True)
+      if invalid(index / 10):
+        car.valid = control.valid = False
+      events += [car, control, event('selfdriveState', stamp, enabled=False)]
+    events.append(event('sentinel', BASE + round(end_s * 1e9), type='endOfRoute'))
+    return analyze_route(self.root, selection(write(self.root, 0, events, kind='qlog')), permitted=lambda: True)
+
+  def test_car_off_tail_ends_the_drive_instead_of_gapping_it(self):
+    # Logged on every Mazda drive: carState invalid for ~5 s after the car switches off.
+    result = self.car_off_route(7, invalid=lambda s: s > 2)
+    self.assertTrue(result['complete'], result)
+    self.assertEqual((result['durationSeconds'], result['distanceMeters']), (2.0, 20.0))
+    self.assertEqual(result['aolPercent'], 100.0)
+
+  def test_car_off_lead_starts_the_drive_at_the_first_valid_car_state(self):
+    result = self.car_off_route(6, invalid=lambda s: s < 3)
+    self.assertTrue(result['complete'], result)
+    self.assertEqual((result['durationSeconds'], result['distanceMeters']), (3.0, 30.0))
+    self.assertEqual(result['aolPercent'], 100.0)
+
+  def test_invalid_car_state_inside_a_drive_is_still_a_gap(self):
+    result = self.car_off_route(6, invalid=lambda s: 2 <= s < 4)
+    self.assertFalse(result['complete'])
+    self.assertIn('gapped', result['reason'])
+
+  def test_car_off_edge_longer_than_the_limit_is_still_a_gap(self):
+    result = self.car_off_route(2 + drive_analysis.CAR_OFF_EDGE_MAX_SECONDS + 1, invalid=lambda s: s > 2)
+    self.assertFalse(result['complete'])
+    self.assertIn('gapped', result['reason'])
+
   def test_sample_gap_and_missing_wall_time_cannot_be_complete(self):
     events = [event('carState', BASE, vEgo=10), event('selfdriveState', BASE, enabled=True),
               event('carState', BASE + 2_000_000_000, vEgo=10),

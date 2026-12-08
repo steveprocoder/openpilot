@@ -42,8 +42,23 @@ def aol_statistics(samples, first, last, *, max_pair_seconds=1.0):
   covered = 0
   previous = None
   for stamp, valid, active in samples:
+    # Only the drive's span [first, last] counts. The analyser clips a car-off edge (CAN down, so
+    # carControl is invalid) off the span; samples wholly outside it say nothing about the drive.
+    if 0 < stamp <= first:
+      previous = (stamp, active) if valid else None
+      continue
+    if previous is not None and previous[0] >= last:
+      break
     if stamp <= 0 or not valid:
+      if stamp > last and previous is not None and last - previous[0] <= bound:
+        overlap = max(0, last - max(previous[0], first))  # hold the last valid sample to the span's end
+        covered += overlap
+        total += overlap if previous[1] else 0
+        previous = None
+        break
       return unknown
+    if previous is None and stamp - first > bound:
+      return unknown  # no valid sample near the start of the span
     if previous is not None:
       delta = stamp - previous[0]
       if not 0 < delta <= bound:
