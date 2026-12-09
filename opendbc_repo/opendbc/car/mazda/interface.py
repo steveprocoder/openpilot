@@ -41,6 +41,38 @@ def steer_torque_scale(params=None) -> float:
   return value
 
 
+# Speed-aware torque curves: (town params, highway params, (blend start, blend end) m/s). Below the blend the
+# town curve, above it the highway curve, torque blended linearly between. Params are (a, b, c, d) of
+# b * sigmoid(a x) + c x + d, with d a constant torque at zero lateral accel (positive = toward +lateral accel,
+# i.e. left). Both controllers (Stock and StarPilot) use it when the car has one; everything else, including
+# the PID limits, stays on NON_LINEAR_TORQUE_PARAMS.
+#
+# 2019 Mazda3 (TI2), 19 drives 2026-11-28..12-09, StarPilot controller, 353 min engaged above 20 mph. The single
+# curve (c 0.134, no offset) left steady curves at 84-90% of the requested lateral accel, and on straights the
+# integrator held +0.21 (town) to +0.28 (highway) m/s^2 all the time. Against road roll, the torque needed to go
+# straight is +0.11..+0.15 at zero roll plus the roll term the feedforward already carries (0.10-0.14 per
+# degree), so the offset belongs to the car, not the camber. On 210 min of steady driving, sent torque minus
+# curve(gravity-adjusted lateral accel achieved), i.e. what feedback had to add, mean by region:
+#                                     straight   left curve   right curve
+#   town <40 mph, old curve            +0.072      +0.106       +0.030
+#   town <40 mph, 0.20 / +0.07          0.000      -0.002       +0.001
+#   50+ mph, old curve                 +0.133      +0.130       -0.030
+#   50+ mph, 0.28 / +0.09              +0.040      -0.039       -0.037   (the best this shape can balance there)
+# The sigmoid (a 4.6, b 0.6) is kept; the switch sits at 40-50 mph, where per-band fits move from the town
+# to the highway values.
+SPEED_TORQUE_CURVES = {
+  CAR.MAZDA_3_2019: ((4.6, 0.6, 0.20, 0.07), (4.6, 0.6, 0.28, 0.09), (18.0, 22.5)),
+}
+
+
+def siglin_torque(lateral_acceleration: float, params, scale: float = 1.0) -> float:
+  """b * sigmoid(a x) + c x, times the steering gain, plus the constant d (not scaled: it is an offset, not a gain)."""
+  a, b, c, d = params
+  sig_input = a * lateral_acceleration
+  sig = np.sign(sig_input) * (1 / (1 + exp(-fabs(sig_input))) - 0.5)
+  return float(((sig * b) + (lateral_acceleration * c)) * scale + d)
+
+
 _CX5_EPS_SWAP_FW = {
   ('engine', 0x7E0): b'PX2H-188K2-E'.ljust(24, b'\x00'),
   ('transmission', 0x7E1): b'PYB2-21PS1-G'.ljust(24, b'\x00'),
@@ -103,6 +135,28 @@ class CarInterface(CarInterfaceBase):
       return lateral_accel_from_torque_siglin
     else:
       return self.lateral_accel_from_torque_linear
+
+  def torque_from_lateral_accel_at_speed(self):
+    """(lateral_acceleration, v_ego, torque_params) -> torque for cars in SPEED_TORQUE_CURVES, else None."""
+    curves = SPEED_TORQUE_CURVES.get(self.CP.carFingerprint)
+    if curves is None:
+      return None
+    if getattr(self, '_steer_torque_scale', None) is None:
+      self._steer_torque_scale = steer_torque_scale()
+    scale = self._steer_torque_scale
+    town, highway, (low, high) = curves
+    lataccel_values = np.arange(-8.0, 8.0, 0.01)
+    town_torque = np.array([siglin_torque(x, town, scale) for x in lataccel_values])
+    highway_torque = np.array([siglin_torque(x, highway, scale) for x in lataccel_values])
+
+    def torque_from_lateral_accel_at_speed(lateral_acceleration: float, v_ego: float,
+                                           torque_params: structs.CarParams.LateralTorqueTuning) -> float:
+      weight = float(np.clip((v_ego - low) / (high - low), 0.0, 1.0))
+      torque = float(np.interp(lateral_acceleration, lataccel_values, town_torque))
+      if weight > 0.0:
+        torque += weight * (float(np.interp(lateral_acceleration, lataccel_values, highway_torque)) - torque)
+      return torque
+    return torque_from_lateral_accel_at_speed
 
 
   @staticmethod

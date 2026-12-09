@@ -93,6 +93,11 @@ class LatControlTorque(LatControl):
     self.torque_params = CP.lateralTuning.torque.as_builder()
     self.torque_from_lateral_accel = CI.torque_from_lateral_accel()
     self.lateral_accel_from_torque = CI.lateral_accel_from_torque()
+    # A car whose torque curve changes with speed (Mazda3 2019) hands both controllers a speed-aware conversion for
+    # the final command. The PID limits stay on the speed-independent curve; the speed-aware torque is clipped to
+    # steer_max instead, so saturation is still reported where the car runs out of torque.
+    speed_conversion = getattr(CI, 'torque_from_lateral_accel_at_speed', None)
+    self.torque_from_lateral_accel_at_speed = speed_conversion() if callable(speed_conversion) else None
     self.pid = PIDController([INTERP_SPEEDS, KP_INTERP], KI, rate=1 / self.dt)
     self.update_limits()
     self.steering_angle_deadzone_deg = self.torque_params.steeringAngleDeadzoneDeg
@@ -127,6 +132,13 @@ class LatControlTorque(LatControl):
     self.torque_params.latAccelOffset = latAccelOffset
     self.torque_params.friction = friction
     self.update_limits()
+
+  def output_torque_from_lateral_accel(self, lateral_accel, v_ego):
+    """The controller's final lateral-accel command as torque: the car's speed-aware curve when it has one."""
+    if self.torque_from_lateral_accel_at_speed is None:
+      return self.torque_from_lateral_accel(lateral_accel, self.torque_params)
+    return float(np.clip(self.torque_from_lateral_accel_at_speed(lateral_accel, v_ego, self.torque_params),
+                         -self.steer_max, self.steer_max))
 
   def update_limits(self):
     self.pid.set_limits(self.lateral_accel_from_torque(self.steer_max, self.torque_params), self.lateral_accel_from_torque(-self.steer_max, self.torque_params))
@@ -249,7 +261,7 @@ class LatControlTorque(LatControl):
 
       freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5
       output_lataccel = self.pid.update(pid_log.error, speed=CS.vEgo, feedforward=ff, freeze_integrator=freeze_integrator)
-      output_torque = self.torque_from_lateral_accel(output_lataccel, self.torque_params)
+      output_torque = self.output_torque_from_lateral_accel(output_lataccel, CS.vEgo)
 
       output_torque = apply_turn_assist(self, CS, VM, params, desired_curvature, output_torque)
       output_torque = flm.angle_assist(self.flm_surface, CS, VM, params, desired_curvature, setpoint, desired_lateral_jerk, output_torque)
