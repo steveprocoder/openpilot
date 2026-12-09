@@ -33,7 +33,9 @@ from types import SimpleNamespace
 from functools import lru_cache
 from openpilot.cereal import messaging
 from openpilot.selfdrive.controls.radard import get_RadarState_from_vision
-from openpilot.starpilot.conditional_mode.stop_release import StoppedLeadRelease
+from openpilot.starpilot.conditional_mode.stop import STOP_MODEL_RELEASE_MARGIN_M
+from openpilot.starpilot.conditional_mode.stop_release import (LEAD_MIN_GAP_M, LEAD_PASS_MARGIN_M, MODEL_SPEED_FLOOR_MPS,
+                                                                StoppedLeadRelease)
 from openpilot.starpilot.longitudinal.tests import test_cem_green_release as green
 from openpilot.starpilot.tests.test_ford_recorded_departure import _motion_payloads, _samples
 
@@ -118,6 +120,92 @@ def test_vision_release_requires_continuous_corroboration_and_native_go(defect):
       sm = scene(now, False)
     results.append(owner.sample(sm, cp, planner, detector, now_ns=now, drive_id=green.MONO-1_000_000_000))
   assert not any(results)
+
+
+def _lead_following_path(sm, extent):
+  # A model following a departing lead plans well short of the raw 50 m stop distance.
+  model = sm['modelV2']
+  distances = list(model.position.x)
+  model.position.x = [x * extent / max(distances) for x in distances]
+
+
+def _release_ticks(extent_from_lead, commit_distance_m=3., lead_gap_m=None, near_speed=None, turn_signal=False):
+  cp = CarParams(openpilotLongitudinalControl=True, carFingerprint='MAZDA_CX30')
+  owner = StoppedLeadRelease()
+  detector = SimpleNamespace(committed=True, standstill_committed=True, standstill_reason='light', commit_distance_m=commit_distance_m)
+  planner = SimpleNamespace(mpc=SimpleNamespace(solution_status=0), output_should_stop=False, output_a_target=.5,
+                            force_stop_plan=SimpleNamespace(forcing=False, should_stop=False))
+  results = []
+  for tick in range(13):
+    now = green.MONO + 1_000_000_000 + tick * 50_000_000
+    sm = scene(now, lead_gap_m is None)
+    if lead_gap_m is not None:
+      # radar leads, so the distance can move without the vision correlation objecting
+      for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo):
+        if lead.present:
+          lead.dRel = lead_gap_m
+    lead_m = max(lead.dRel for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo) if lead.present)
+    _lead_following_path(sm, extent_from_lead(lead_m))
+    if turn_signal:
+      # a left turn that upstream's rule would count as one (over 3 m across, 45 m of path)
+      sm['carState'].leftBlinker = True
+      sm['modelV2'].position.y = [-.6 * x for x in sm['modelV2'].position.x]
+    if near_speed is not None:
+      # the model's speed ~0.16 s out, where its standstill jitter peaks
+      sm['modelV2'].velocity.x[4] = near_speed
+    results.append(owner.sample(sm, cp, planner, detector, now_ns=now, drive_id=green.MONO-1_000_000_000))
+  return results
+
+
+def test_lead_following_path_short_of_raw_stop_distance_releases():
+  # CX-30 2026-10-31: lead 6-10 m away at 0.6-1.8 m/s, model path 42-48 m; held until the driver pressed gas.
+  results = _release_ticks(lambda lead_m: 45.)
+  assert not any(results[:10]) and all(results[10:])
+
+
+def test_path_that_does_not_clear_the_lead_never_releases():
+  assert not any(_release_ticks(lambda lead_m: lead_m + LEAD_PASS_MARGIN_M + STOP_MODEL_RELEASE_MARGIN_M - .5))
+
+
+def test_lead_departing_from_a_close_stop_releases():
+  # CX-30 2026-11-11: stopped 4.1 m behind the lead, which crept to 5.5 m and later left from there.
+  # It was doing 0.6-1.3 m/s with a 38-44 m model path for 1.1 s before it reached upstream's 6.3 m.
+  results = _release_ticks(lambda lead_m: 40., lead_gap_m=5.7)
+  assert not any(results[:10]) and all(results[10:])
+
+
+def test_lead_departing_from_a_bumper_close_stop_releases():
+  # CX-30 2026-11-13: rested 1.8-3.6 m behind the lead three times. The lead was doing 0.6-2 m/s
+  # for 0.4-1.6 s before it reached the 4 m floor, and the driver pressed the gas first each time.
+  results = _release_ticks(lambda lead_m: 40., lead_gap_m=2.3)
+  assert not any(results[:10]) and all(results[10:])
+
+
+def test_signalled_turn_keeps_the_mazda_floors():
+  # upstream's turn rule wants a 4 m gap and a 36 m path; the CX-30 rests closer and plans shorter
+  results = _release_ticks(lambda lead_m: 34., lead_gap_m=2.3, turn_signal=True)
+  assert not any(results[:10]) and all(results[10:])
+  results = _release_ticks(lambda lead_m: 40., lead_gap_m=2.3, turn_signal=True)
+  assert not any(results[:10]) and all(results[10:])
+
+
+def test_standstill_model_speed_jitter_does_not_restart_the_dwell():
+  # CX-30 2026-11-13: the model's near-term speed read -0.05..-0.10 m/s on 3-6 % of standstill
+  # frames; upstream's -0.05 bound restarted the dwell three times in 0.8 s with the lead leaving.
+  results = _release_ticks(lambda lead_m: 45., near_speed=-.09)
+  assert not any(results[:10]) and all(results[10:])
+
+
+def test_model_planning_to_reverse_never_releases():
+  assert not any(_release_ticks(lambda lead_m: 45., near_speed=MODEL_SPEED_FLOOR_MPS - .05))
+
+
+def test_lead_inside_the_minimum_gap_never_releases():
+  assert not any(_release_ticks(lambda lead_m: 40., lead_gap_m=LEAD_MIN_GAP_M - .1))
+
+
+def test_committed_stop_beyond_the_lead_still_holds():
+  assert not any(_release_ticks(lambda lead_m: 45., commit_distance_m=60.))
 
 
 @pytest.mark.parametrize('vision', [False, True])

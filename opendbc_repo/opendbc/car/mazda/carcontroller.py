@@ -76,6 +76,7 @@ class CarController(CarControllerBase):
     _projection = self.learning_projection_observer
     if _projection is not None:
       _projection.begin(CC.actuators.torque, self.frame)
+    sent_accel = None
     can_sends = []
 
     apply_torque = 0
@@ -186,6 +187,10 @@ class CarController(CarControllerBase):
           acc_output = op_acc
 
         CS.acc["ACCEL_CMD"] = int(round(min(max(acc_output, self.ccp.ACC_ACCEL_MIN), self.ccp.ACC_ACCEL_MAX)))
+        # Report the command the car actually gets (BlendedACC's stock share and the clip included), so
+        # carOutput is what longlagd learns the gas/brake delays from. Only written while stock ACC is
+        # enabled: before that ACCEL_CMD idles at a 4000 sentinel that is no command.
+        sent_accel = (CS.acc["ACCEL_CMD"] - self.ccp.ACC_ACCEL_NEUTRAL) / self.ccp.ACC_ACCEL_SCALE
       self.acc_synthesized_last = synthesize_long
 
       resume = False
@@ -253,6 +258,8 @@ class CarController(CarControllerBase):
     new_actuators = CC.actuators.as_builder()
     new_actuators.torque = apply_torque / self.ccp.STEER_MAX
     new_actuators.torqueOutputCan = apply_torque
+    if sent_accel is not None:
+      new_actuators.accel = sent_accel
 
     self.long_active_last = CC.longActive
     self.frame += 1

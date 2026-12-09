@@ -1,7 +1,13 @@
 from opendbc.car import structs
 from opendbc.car.mazda.stock_aol import admitted, temporary_restriction, within_restriction_grace
+from openpilot.cereal import log
 from openpilot.selfdrive.car.cruise import CRUISE_LONG_PRESS
 from openpilot.starpilot.aol.intent import AolCardIntent, AOL_TOGGLE, ButtonType
+
+# A MAIN edge held for the MAIN-off fault to clear arms within this window or not at all. Panda's
+# own MAIN grant waits 300 ms for the host request that follows the arm.
+MAIN_EDGE_HOLD_NS = 100_000_000
+EventName = log.OnroadEvent.EventName
 
 
 class _ButtonEventsView:
@@ -37,14 +43,64 @@ class MazdaStockCardIntent(AolCardIntent):
     self.main_available = False
     self.main_neutral = False
     self.main_pulse = False
+    self.main_pending_ns = 0
+    self.main_off_response_current = False
     self.cancel_held = False
     self.cancel_ticks = 0
+
+  def _observe_main_off_response(self, sm, CS, *, native, panda_ready, now_ns, producer):
+    """Qualify only the healthy MAIN-off reply still current at a new MAIN edge.
+
+    Transport feedback stays failed from boot until its first acknowledged reply, and the
+    CX-30 boots with MAIN off, so the first MAIN-on edge always lands on a faulted frame.
+    """
+    from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS
+    from openpilot.starpilot.aol.transport_pause import _healthy_transport_native
+
+    if not (self.main_seen and self.main_neutral and not self.main_available and CS.cruiseState.available):
+      return False
+    if (not admitted(self.cp, marked_only=True) or not panda_ready or not producer or
+        not CS.canValid or CS.canTimeout or CS.steerFaultTemporary or CS.steerFaultPermanent or CS.accFaulted or
+        not sm.seen['aolAxisState'] or not sm.valid['aolAxisState'] or not sm.alive['aolAxisState'] or
+        not sm.seen['onroadEvents'] or not sm.valid['onroadEvents'] or not sm.alive['onroadEvents']):
+      return False
+    axis = sm['aolAxisState']
+    stamp = int(sm.logMonoTime['aolAxisState'])
+    if (not axis.qualified or not axis.sessionId or axis.faultSessionId != axis.sessionId or axis.sequence <= 0 or
+        axis.intentProducerSessionId != producer or stamp != axis.observedMonoTime or
+        not 0 < axis.sourceCarStateMonoTime <= stamp < now_ns <= axis.validUntilMonoTime or
+        now_ns - axis.sourceCarStateMonoTime > AXIS_MAX_AGE_NS or axis.validUntilMonoTime - stamp > AXIS_MAX_AGE_NS or
+        str(axis.faultReason) != 'none' or str(axis.mode) != 'off' or axis.nativeAcknowledged or
+        axis.desiredLateral or axis.desiredLongitudinal or axis.lateralActive or axis.longitudinalActive):
+      return False
+    event_ns = int(sm.logMonoTime['onroadEvents'])
+    if not 0 < event_ns <= stamp or now_ns - event_ns > 1_500_000_000:
+      return False
+    # Only the MAIN-off picture: wrongCarMode, its pcmDisable, and a held brake's pedalPressed. Any other
+    # user, soft or immediate disable is a real reason not to arm.
+    main_off = False
+    for event in sm['onroadEvents']:
+      if event.immediateDisable or event.softDisable:
+        return False
+      main_off |= event.name == EventName.wrongCarMode and event.userDisable
+      if event.userDisable and not (event.name in (EventName.wrongCarMode, EventName.pcmDisable) or
+                                    event.name == EventName.pedalPressed and CS.brakePressed):
+        return False
+    current = _healthy_transport_native(sm, self.cp, CS, str(axis.sessionId), now_ns)
+    return bool(main_off and native is not None and current is not None and current.pandaInventory and
+                not current.requestedLateral and not current.lateralAllowed and
+                not current.requestedLongitudinal and not current.longitudinalAllowed)
 
   def observe_startup_readiness(self, sm, CS, *, native, panda_ready, now_ns, producer):
     from openpilot.starpilot.aol.intent import disarming_fault
     from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS
     from openpilot.starpilot.aol.transport_pause import _healthy_transport_native, availability_only
 
+    try:
+      self.main_off_response_current = self._observe_main_off_response(
+        sm, CS, native=native, panda_ready=panda_ready, now_ns=now_ns, producer=producer)
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError):
+      self.main_off_response_current = False
     self.startup_native_ready = False
     if not self.startup_main_pending or not admitted(self.cp, marked_only=True):
       return
@@ -121,6 +177,9 @@ class MazdaStockCardIntent(AolCardIntent):
         events.append(structs.CarState.ButtonEvent(**event.to_dict()))
     available = bool(state.cruiseState.available)
     healthy = state.canValid and not state.canTimeout
+    now_ns = kwargs.get('now_ns', 0)
+    pending_ns, self.main_pending_ns = self.main_pending_ns, 0
+    main_off_ok, self.main_off_response_current = self.main_off_response_current, False
     if healthy:
       if self.main_pulse:
         events.append(structs.CarState.ButtonEvent(type=ButtonType.mainCruise, pressed=False))
@@ -135,9 +194,21 @@ class MazdaStockCardIntent(AolCardIntent):
           self.startup_main_source_ns = 0
           self.startup_binding = None
       elif self.main_seen and self.main_neutral and not self.main_available:
-        events.append(structs.CarState.ButtonEvent(type=ButtonType.mainCruise, pressed=True))
-        self.main_pulse = True
         self.main_neutral = False
+        if kwargs.get('fault_active') is not True:
+          events.append(structs.CarState.ButtonEvent(type=ButtonType.mainCruise, pressed=True))
+          self.main_pulse = True
+        elif main_off_ok and now_ns > 0:
+          # Hold the edge until the MAIN-off fault clears and a clean frame re-seats gesture neutral.
+          self.main_pending_ns = now_ns
+      elif (pending_ns and 0 < now_ns - pending_ns <= MAIN_EDGE_HOLD_NS and self.settings.enabled and
+            not self.cancel_held and not state.steerFaultPermanent and not state.accFaulted):
+        if not self._fault_inhibit and self._gesture_neutral_seen:
+          events.append(structs.CarState.ButtonEvent(type=ButtonType.mainCruise, pressed=True))
+          self.main_pulse = True
+        else:
+          # The deadline stays bound to the physical edge; waiting never renews it.
+          self.main_pending_ns = pending_ns
       self.main_seen = True
       self.main_available = available
     else:

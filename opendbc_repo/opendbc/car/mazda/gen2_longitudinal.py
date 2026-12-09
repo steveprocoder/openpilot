@@ -11,6 +11,30 @@ from opendbc.car.structs import car
 
 LongCtrlState = car.CarControl.Actuators.LongControlState
 
+# Where the CX-30's ACC starts using the friction brakes (and lights the brake lamps) instead of engine
+# braking: logistic fit of ACC_2 (0x222) BRAKE_RELATED against the command sent 0.25 s earlier (P = 0.5; P goes
+# 0.1 -> 0.9 over +-0.2 m/s^2 around it), 28 drives (routes 00000025-45 with Blended ACC off, 260 min of
+# openpilot long). More speed means more drag and more room before the brakes; an uphill adds room, a downhill
+# takes it away. The ACC judges the grade from its own estimate, which trails the road by ~3 s (the washout of
+# its grade compensation), so the grade enters now and through a FRICTION_BRAKE_GRADE_TAU low-pass. Held out
+# by drive, that calls the flag right 85.1% of the time where it is uncertain (-0.7..-0.1 m/s^2), against 82.1%
+# with the grade now alone; the grade ahead (even the logged one), gear and RPM add nothing. Flat: -0.11 at
+# 8 m/s, -0.19 at 15, -0.30 at 25, -0.39 at 33. The route 00000029 fit used until 12-06 read 0.1-0.18 m/s^2
+# more negative at highway speed, so coasting there often still braked.
+FRICTION_BRAKE_ONSET = (-0.016, -0.0114, 0.306, -1.046)  # m/s^2, per m/s, per m/s^2 of g*sin(pitch): now, lagged
+FRICTION_BRAKE_GRADE_TAU = 3.0  # s
+
+
+def friction_brake_onset(speed: float, pitch: float, lagged_grade: float | None = None) -> float:
+  """Commanded accel below which the CX-30 brakes with the friction brakes rather than the engine.
+
+  lagged_grade is g*sin(pitch) through a FRICTION_BRAKE_GRADE_TAU low-pass, the ACC's own view of the grade;
+  without it the grade is taken as steady."""
+  c0, c_speed, c_grade, c_lagged = FRICTION_BRAKE_ONSET
+  grade = 9.81 * math.sin(pitch)
+  lagged = grade if lagged_grade is None else lagged_grade
+  return c0 + c_speed * speed + c_grade * grade + c_lagged * lagged
+
 # The ACC accel interface is unity-gain and linear over +-1.6 m/s^2 against a first-order plant
 # with tau ~0.42 s, so the feedforward carries the request and the PI only has to reject
 # disturbance. The gains are IMC-tuned against that plant. kp is only usable because the error is
