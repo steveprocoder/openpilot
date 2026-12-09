@@ -54,7 +54,12 @@ def digest(value):
 
 
 def car_params_digest(cp):
-  """Bind all CP values, including legitimate infinity sentinels, without JSON NaN tokens."""
+  """Bind all CP values, including legitimate infinity sentinels, without JSON NaN tokens.
+
+  carFw is bound as a set: fw_versions lists it in the order the ECU replies arrived, and that order changes
+  between device starts for the same car and firmware, which would otherwise make every FLM scope and
+  recording look like a different vehicle.
+  """
   import struct
 
   def typed(value):
@@ -73,7 +78,12 @@ def car_params_digest(cp):
       return [kind.__name__, value]
     raise TypeError('unsupported CarParams identity value')
 
-  return digest(typed(cp.to_dict()))
+  values = typed(cp.to_dict())
+  for field_entry in values[1]:
+    if field_entry[0] == 'carFw':
+      kind, records = field_entry[1]
+      field_entry[1] = [kind, sorted(records, key=lambda record: json.dumps(record, separators=(',', ':')))]
+  return digest(values)
 
 
 def canonical_physical_context(value):
