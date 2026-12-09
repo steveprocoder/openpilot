@@ -244,7 +244,7 @@ class TestLagd(OpenpilotTestCase):
     estimator = LateralLagEstimator(CP, DT)
     estimator.reset(0.3, BLOCK_NUM_NEEDED, [None, (0.2, BLOCK_NUM_NEEDED), (0.4, 2), None, None, (0.5, 1)])
     state = estimator.get_speed_bins_state(CP)
-    params.put(SPEED_BINS_PARAM, state)
+    params.put(SPEED_BINS_PARAM, state, block=True)
 
     bin_states = retrieve_speed_bins(params, CP)
     assert bin_states is not None
@@ -253,10 +253,10 @@ class TestLagd(OpenpilotTestCase):
 
     # an invalid bin is dropped on its own; a different car, version or layout drops the table
     state['bins'][1]['status'] = 'invalid'
-    params.put(SPEED_BINS_PARAM, state)
+    params.put(SPEED_BINS_PARAM, state, block=True)
     assert retrieve_speed_bins(params, CP)[1] is None
     for change in ({'carFingerprint': 'other-car'}, {'version': VERSION + 1}, {'bins': state['bins'][:2]}):
-      params.put(SPEED_BINS_PARAM, {**state, **change})
+      params.put(SPEED_BINS_PARAM, {**state, **change}, block=True)
       assert retrieve_speed_bins(params, CP) is None
       assert params.get(SPEED_BINS_PARAM) is None
 

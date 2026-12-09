@@ -29,15 +29,19 @@ def configuration(profile):
   else:
     from opendbc.car.mazda.interface import CarInterface
     from opendbc.car.mazda.values import CAR
-    if not hasattr(CAR, 'MAZDA_CX_30'):
-      pytest.skip('no CX-30 on this stack')
-    cp = CarInterface.get_params(CAR.MAZDA_CX_30, gen_empty_fingerprint(), [], True, False, False)
+    from openpilot.starpilot.aol.vehicle import policy_for as aol_policy_for
+    model = 'MAZDA_3_2019' if profile.startswith('mazda3') else 'MAZDA_CX_30'
+    if not hasattr(CAR, model):
+      pytest.skip(f'no {model} on this stack')
+    cp = CarInterface.get_params(getattr(CAR, model), gen_empty_fingerprint(), [], True, False, False)
+    if not aol_policy_for(cp).runtime_supported:
+      pytest.skip(f'{profile}: AOL runtime is not supported for {model} on this stack')
   if cp.openpilotLongitudinalControl != long:
     pytest.skip(f'{profile}: openpilot longitudinal is {cp.openpilotLongitudinalControl} on this stack')
   return cp
 
 
-@pytest.mark.parametrize('profile', ['sonata-long', 'cx30-long', 'sonata-lateral'])
+@pytest.mark.parametrize('profile', ['sonata-long', 'cx30-long', 'mazda3-long', 'sonata-lateral'])
 @pytest.mark.parametrize('delivery', ['queued', 'publishing'])
 @pytest.mark.parametrize('arrival', ['healthy', 'empty', 'withdrawn', 'stale_axis', 'can_invalid', 'native_invalid'])
 def test_expired_proof_is_replaced_at_the_authority_check_without_extending_it(profile, delivery, arrival):
