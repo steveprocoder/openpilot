@@ -14,20 +14,6 @@ CLEAR_DWELL_NS = 500_000_000
 MIN_TURN_PATH_M = 45.0
 MIN_TURN_FORWARD_M = 36.0
 MIN_TURN_LEAD_GAP_M = 4.0
-LEAD_PASS_MARGIN_M = 20.0  # Plan must pass the departing lead's current spot by this much.
-# Nearest a departing lead may be. Upstream's 6.3 m is openpilot's own 6 m stop distance plus a
-# margin, so it reads "the lead has left its stopped spot". A CX-30 stop under blended ACC rests
-# wherever MRCC put it: 4-5.6 m behind the lead on 2026-11-11, 1.8-3.6 m on 2026-11-13. Any floor
-# above the resting gap makes the lead cover the difference before the dwell can even start
-# (0.4-1.6 s on 11-13, the driver pressed the gas first every time). The lead's speed over the
-# dwell, the model path and the planner's own go decision already prove the departure, so the
-# floor only rejects a lead with no usable distance.
-LEAD_MIN_GAP_M = 1.0
-# Lowest speed the model may report anywhere on its plan. At a standstill its near-term speed
-# (peaking ~0.16 s out) jitters down to -0.10 m/s on the CX-30; upstream's -0.05 failed 3-6 % of
-# standstill frames and one such frame restarts the dwell (three times in 0.8 s on 2026-11-13).
-# The plan from 2 s on must still be >= 0.3 m/s and rising, which is what rules out a reversing plan.
-MODEL_SPEED_FLOOR_MPS = -0.2
 
 
 def _supported(cp):
@@ -39,17 +25,6 @@ def _supported(cp):
 
 def owner_for(cp):
   return StoppedLeadRelease() if _supported(cp) else None
-
-
-def _min_release_extent_m(commit_distance_m, leads):
-  """Shortest model path that still proves the committed stop is behind us.
-
-  `leads` are already corroborated departing leads (1-18 m, vLead >= 0.6, not
-  braking, model-correlated). A model that follows one of them plans ~40-48 m
-  over its 10 s horizon, so the raw 50 m stop distance alone can never clear.
-  Instead the plan must carry ego past the farthest lead's current position.
-  """
-  return max(commit_distance_m, max(lead.dRel for lead in leads) + LEAD_PASS_MARGIN_M) + STOP_MODEL_RELEASE_MARGIN_M
 
 
 class StoppedLeadRelease:
@@ -83,31 +58,22 @@ class StoppedLeadRelease:
         return False
       extent = _standstill_path_extent(model)
       turning = False
-      # Upstream's signalled-turn floors are stricter than the Mazda's own (4 m gap, 36 m path), so a Mazda keeps one rule.
-      mazda = str(cp.carFingerprint).startswith('MAZDA')
-      if extent is not None and not mazda and car.leftBlinker != car.rightBlinker:
+      if extent is not None and car.leftBlinker != car.rightBlinker:
         x, y = tuple(model.position.x), tuple(model.position.y)
         if len(x) == len(y) and all(math.isfinite(v) for v in y):
           turn_displacement = y[-1] - y[0]
           turning = (turn_displacement * (-1 if car.leftBlinker else 1) >= 3. and
                      sum(math.hypot(b - a, d - c) for a, b, c, d in zip(x, x[1:], y, y[1:], strict=False)) >= MIN_TURN_PATH_M)
-      # A Mazda's straight launch is judged against the lead below; other cars keep upstream's path floors.
-      if mazda:
-        short_path = extent is None
-      else:
-        minimum_extent = MIN_TURN_FORWARD_M if turning else FROZEN_RAW_STOP_DISTANCE_M + STOP_MODEL_RELEASE_MARGIN_M
-        short_path = extent is None or extent < max(minimum_extent, detector.commit_distance_m + STOP_MODEL_RELEASE_MARGIN_M)
-      if short_path:
+      minimum_extent = MIN_TURN_FORWARD_M if turning else FROZEN_RAW_STOP_DISTANCE_M + STOP_MODEL_RELEASE_MARGIN_M
+      if extent is None or extent < max(minimum_extent, detector.commit_distance_m + STOP_MODEL_RELEASE_MARGIN_M):
         self.reset()
         return False
       velocities, times = tuple(model.velocity.x), tuple(ModelConstants.T_IDXS)
-      # A Mazda's standstill jitter needs the lower floor; other cars keep upstream's.
-      floor = MODEL_SPEED_FLOOR_MPS if mazda else -.05
       # A stationary Model Y can predict a few centimeters of reverse motion at launch.
       prefix_noise = cp.carFingerprint == 'TESLA_MODEL_Y' and min(model.position.x) >= -.03
       prefix_min_velocity = -.09 if turning else -.08
       if (len(velocities) != 33 or len(times) != 33 or
-          not all(math.isfinite(v) and (prefix_min_velocity if prefix_noise and t < .2 else floor) <= v <= 100.
+          not all(math.isfinite(v) and (prefix_min_velocity if prefix_noise and t < .2 else -.05) <= v <= 100.
                   for v, t in zip(velocities, times, strict=True))):
         self.reset()
         return False
@@ -116,7 +82,7 @@ class StoppedLeadRelease:
         self.reset()
         return False
       leads = [(slot, lead) for slot, lead in enumerate((sm['radarState'].leadOne, sm['radarState'].leadTwo)) if lead.present]
-      minimum_gap = MIN_TURN_LEAD_GAP_M if turning else LEAD_MIN_GAP_M if mazda else 6.3
+      minimum_gap = MIN_TURN_LEAD_GAP_M if turning else 6.3
       if not leads or any(lead.radar and lead.radarTrackId < 0 or not all(math.isfinite(v) for v in
           (lead.dRel, lead.vLead, lead.aLeadK, lead.yRel, lead.modelProb)) or
           not minimum_gap <= lead.dRel <= 18. or lead.vLead < .6 or lead.aLeadK < -.15 or
@@ -145,9 +111,6 @@ class StoppedLeadRelease:
                   for field in ('dRel', 'yRel', 'vLead', 'aLeadK'))):
             self.reset()
             return False
-      if mazda and extent < _min_release_extent_m(detector.commit_distance_m, [lead for _, lead in leads]):
-        self.reset()
-        return False
       key = (drive_id, cp.carFingerprint, tuple((str(config.safetyModel), config.safetyParam) for config in cp.safetyConfigs),
              turning, tuple((slot, bool(lead.radar), lead.radarTrackId if lead.radar else -1) for slot, lead in leads))
       stamp = int(sm.logMonoTime['modelV2'])

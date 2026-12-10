@@ -14,7 +14,6 @@ from openpilot.common.swaglog import cloudlog
 # WARNING: imports outside of constants will not trigger a rebuild
 from openpilot.selfdrive.modeld.constants import index_function, ModelConstants
 from openpilot.selfdrive.controls.radard import _LEAD_ACCEL_TAU, RADAR_TO_CAMERA
-from openpilot.starpilot.longitudinal.vision_lead_speed import CORRECTION_CAP as VISION_SPEED_CORRECTION_CAP
 
 if __name__ == '__main__':  # generating code
   from acados.acados_template import AcadosModel, AcadosOcp, AcadosOcpSolver
@@ -79,7 +78,7 @@ def should_trigger_planner_fcw(lead, v_ego: float) -> bool:
   return ttc < 4.0
 
 
-def build_model_lead_trajectory(model_lead, radar_lead, v_ego, model_v_ego=None, vision_v_rel_tolerance=.001):
+def build_model_lead_trajectory(model_lead, radar_lead, v_ego, model_v_ego=None):
   if model_lead is None or radar_lead is None or not bool(getattr(radar_lead, "present", False)):
     return None
 
@@ -98,7 +97,7 @@ def build_model_lead_trajectory(model_lead, radar_lead, v_ego, model_v_ego=None,
   if any(value.shape != (expected_len,) for value in (model_x, model_v, model_y, model_t, model_a)):
     return None
   if (any(not np.all(np.isfinite(value)) for value in (model_x, model_v, model_y, model_t, model_a)) or
-      not np.array_equal(model_t, LEAD_T_IDXS_MODEL) or not lead_horizon_matches(model_lead, radar_lead, v_ego, model_v_ego, vision_v_rel_tolerance)):
+      not np.array_equal(model_t, LEAD_T_IDXS_MODEL) or not lead_horizon_matches(model_lead, radar_lead, v_ego, model_v_ego)):
     return None
 
   raw_d_rel = float(getattr(radar_lead, "dRel", float("nan")))
@@ -150,7 +149,7 @@ def integrate_lead(x, v, acceleration):
   return np.column_stack((distance, speed))
 
 
-def lead_horizon_matches(model_lead, lead, v_ego, model_v_ego, vision_v_rel_tolerance=.001):
+def lead_horizon_matches(model_lead, lead, v_ego, model_v_ego):
   try:
     values = tuple(float(value) for value in (model_lead.prob, lead.modelProb, model_lead.x[0], model_lead.y[0],
       model_lead.v[0], lead.dRel, lead.yRel, lead.vLead, v_ego, model_v_ego))
@@ -167,11 +166,9 @@ def lead_horizon_matches(model_lead, lead, v_ego, model_v_ego, vision_v_rel_tole
       return bool(lead.radarTrackId >= 0 and
         abs(distance - expected_distance) < max(5., .25 * expected_distance) and
         abs(lateral + model_y) < 1. and abs(speed - expected_speed) < 2.)
-    # Distance and lateral pin the vision lead to this model frame. On a Mazda its closing speed may carry
-    # radard's learned calibration (vision_lead_speed), so the planner widens the tolerance by that cap.
     return bool(lead.radarTrackId == -1 and abs(distance - expected_distance) <= .001 and
       abs(lateral + model_y) <= .001 and math.isfinite(float(lead.vRel)) and
-      abs(float(lead.vRel) - (model_v - model_ego)) <= vision_v_rel_tolerance)
+      abs(float(lead.vRel) - (model_v - model_ego)) <= .001)
   except (AttributeError, IndexError, TypeError, ValueError, OverflowError):
     return False
 
@@ -450,7 +447,6 @@ def gen_long_ocp():
 class LongitudinalMpc:
   def __init__(self, dt=DT_MDL):
     self.dt = dt
-    self.vision_v_rel_tolerance = .001  # widened by calibrate_vision_lead_speed()
     self.solver = AcadosOcpSolverCython(MODEL_NAME, ACADOS_SOLVER_TYPE, N)
     self.reset()
     self.source = LongitudinalPlanSource.cruise
@@ -538,10 +534,6 @@ class LongitudinalMpc:
       for i in range(N+1):
         self.solver.set(i, 'x', self.x0)
 
-  def calibrate_vision_lead_speed(self):
-    # radard's learned vision-lead speed correction (Mazda) moves vRel by up to its cap.
-    self.vision_v_rel_tolerance = VISION_SPEED_CORRECTION_CAP + .001
-
   @staticmethod
   def extrapolate_lead(x_lead, v_lead, a_lead, a_lead_tau):
     a_lead_traj = a_lead * np.exp(-a_lead_tau * (T_IDXS**2)/2.)
@@ -549,7 +541,7 @@ class LongitudinalMpc:
 
   def process_lead(self, lead, model_lead=None, *, model_v_ego=None):
     v_ego = self.x0[1]
-    model_path = build_model_lead_trajectory(model_lead, lead, v_ego, model_v_ego, self.vision_v_rel_tolerance)
+    model_path = build_model_lead_trajectory(model_lead, lead, v_ego, model_v_ego)
     if model_path is not None:
       return model_path
     if lead is not None and lead.present:

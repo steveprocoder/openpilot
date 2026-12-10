@@ -21,8 +21,6 @@ from openpilot.starpilot.conditional_mode.adjacent import (
 )
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
 from openpilot.starpilot.longitudinal.voacc import selected as voacc_selected
-from openpilot.starpilot.longitudinal.vision_lead_accel import VisionLeadAccel
-from openpilot.starpilot.longitudinal.vision_lead_speed import VisionLeadSpeedCalibration
 
 
 # Default lead acceleration decay set to 50% at 1s
@@ -158,10 +156,8 @@ def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks
     return None
 
 
-def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: float, model_v_ego: float, lead_prob: float,
-                               v_rel_correction: float = 0.0):
-  # v_rel_correction: learned closing-speed bias to remove (VisionLeadSpeedCalibration), 0 when not calibrating
-  lead_v_rel_pred = lead_msg.v[0] - model_v_ego - v_rel_correction
+def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: float, model_v_ego: float, lead_prob: float):
+  lead_v_rel_pred = lead_msg.v[0] - model_v_ego
   return {
     "dRel": float(lead_msg.x[0] - RADAR_TO_CAMERA),
     "yRel": float(-lead_msg.y[0]),
@@ -178,8 +174,7 @@ def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: floa
 
 
 def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capnp._DynamicStructReader,
-             model_v_ego: float, lead_prob: float, low_speed_override: bool = True,
-             v_rel_correction: float = 0.0) -> dict[str, Any]:
+             model_v_ego: float, lead_prob: float, low_speed_override: bool = True) -> dict[str, Any]:
   # Determine leads, this is where the essential logic happens
   if len(tracks) > 0 and ready and lead_prob > .5:
     track = match_vision_to_track(v_ego, lead_msg, tracks)
@@ -190,7 +185,7 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
   if track is not None:
     lead_dict = track.get_RadarState(lead_prob)
   elif (track is None) and ready and (lead_prob > .5):
-    lead_dict = get_RadarState_from_vision(lead_msg, v_ego, model_v_ego, lead_prob, v_rel_correction)
+    lead_dict = get_RadarState_from_vision(lead_msg, v_ego, model_v_ego, lead_prob)
 
   if low_speed_override:
     low_speed_tracks = [c for c in tracks.values() if c.potential_low_speed_lead(v_ego)]
@@ -206,11 +201,8 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
 
 class RadarD:
   def __init__(self, delay: float = 0.0, *, adjacent_enabled: bool = False, radar_available: bool = False,
-               clock_pair_fn=None, honda_bosch_a_radar: bool = False, use_voacc: bool = False,
-               vision_lead_speed_calibration: bool = False, vision_lead_accel: bool = False):
+               clock_pair_fn=None, honda_bosch_a_radar: bool = False, use_voacc: bool = False):
     self.use_voacc = use_voacc
-    self.vision_lead_speed = VisionLeadSpeedCalibration() if vision_lead_speed_calibration else None
-    self.vision_lead_accel = VisionLeadAccel() if vision_lead_accel else None
     self.tracks: dict[int, Track] = {}
     self.honda_bosch_a = None
     if honda_bosch_a_radar:
@@ -359,69 +351,19 @@ class RadarD:
         else:
           self.lead_prob_filters[i].update(lead_prob)
 
-      self._observe_vision_lead_speed(sm, leads_v3[0], model_v_ego)
-      corrections = [self._vision_lead_speed_correction(i, sm, leads_v3[i], model_v_ego) for i in range(2)]
-      if self.vision_lead_accel is not None:
-        self.vision_lead_accel.observe_ego(self.v_ego)
       if self.use_voacc:
-        lead_one = get_lead(self.v_ego, self.ready, {}, leads_v3[0], model_v_ego,
-                            self.lead_prob_filters[0].x, low_speed_override=False, v_rel_correction=corrections[0])
-        lead_two = get_lead(self.v_ego, self.ready, {}, leads_v3[1], model_v_ego,
-                            self.lead_prob_filters[1].x, low_speed_override=False, v_rel_correction=corrections[1])
+        self.radar_state.leadOne = get_lead(self.v_ego, self.ready, {}, leads_v3[0], model_v_ego,
+                                          self.lead_prob_filters[0].x, low_speed_override=False)
+        self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, {}, leads_v3[1], model_v_ego,
+                                          self.lead_prob_filters[1].x, low_speed_override=False)
       elif self.honda_bosch_a is not None:
-        lead_one, lead_two = self.honda_bosch_a.leads(sm, self, model_v_ego)
+        self.radar_state.leadOne, self.radar_state.leadTwo = self.honda_bosch_a.leads(sm, self, model_v_ego)
       else:
-        lead_one = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x,
-                            low_speed_override=True, v_rel_correction=corrections[0])
-        lead_two = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego,
-                            self.lead_prob_filters[1].x, low_speed_override=False, v_rel_correction=corrections[1])
-      if self.vision_lead_accel is not None and self.honda_bosch_a is None:
-        lead_one = self._vision_lead_braking(0, sm, lead_one, leads_v3[0], model_v_ego)
-        lead_two = self._vision_lead_braking(1, sm, lead_two, leads_v3[1], model_v_ego)
-      self.radar_state.leadOne = lead_one
-      self.radar_state.leadTwo = lead_two
+        self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x, low_speed_override=True)
+        self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego,
+                                          self.lead_prob_filters[1].x, low_speed_override=False)
     if self.adjacent_enabled:
       self._qualified_adjacent(sm, rr)
-
-  @staticmethod
-  def _lead_now(lead) -> tuple[float, float, float, float, float] | None:
-    if min(len(lead.x), len(lead.v), len(lead.a), len(lead.xStd)) < 1:
-      return None
-    return float(lead.prob), float(lead.x[0] - RADAR_TO_CAMERA), float(lead.v[0]), float(lead.a[0]), float(lead.xStd[0])
-
-  def _observe_vision_lead_speed(self, sm: messaging.SubMaster, lead, model_v_ego: float) -> None:
-    now = self._lead_now(lead)
-    if self.vision_lead_speed is None or now is None:
-      return
-    prob, d_rel, v_lead, _, x_std = now
-    cal = self.vision_lead_speed
-    if cal.observe(sm.logMonoTime['modelV2'] * 1e-9, prob, d_rel, v_lead - model_v_ego, self.v_ego, x_std):
-      cloudlog.event('vision_lead_speed', windows=cal.windows, theta=[round(float(x), 3) for x in cal.theta],
-                     bias_50mph_30m=round(cal.bias(22.35, 30.0), 3), bias_70mph_40m=round(cal.bias(31.29, 40.0), 3))
-
-  def _vision_lead_speed_correction(self, index: int, sm: messaging.SubMaster, lead, model_v_ego: float) -> float:
-    now = self._lead_now(lead)
-    if self.vision_lead_speed is None or now is None:
-      return 0.0
-    _, d_rel, v_lead, a_lead, _ = now
-    return self.vision_lead_speed.correction(index, sm.logMonoTime['modelV2'] * 1e-9, self.v_ego, d_rel,
-                                             v_lead - model_v_ego, a_lead)
-
-  def _vision_lead_braking(self, index: int, sm: messaging.SubMaster, lead_dict: dict[str, Any], lead,
-                           model_v_ego: float) -> dict[str, Any]:
-    """A vision lead's aLeadK from its own speed track once the model says it brakes, and an aLeadTau that makes its
-    extrapolation lose what the model's own path of that lead loses (radar leads untouched)."""
-    assert self.vision_lead_accel is not None
-    now = self._lead_now(lead)
-    if not lead_dict.get('present', False) or lead_dict.get('radar', True) or now is None:
-      self.vision_lead_accel.reset(index)
-      return lead_dict
-    _, d_rel, v_lead, a_lead, _ = now
-    # the raw closing speed: the learner's correction fades in and out with braking, which would read as accel
-    lead_dict['aLeadK'] = float(self.vision_lead_accel.update(index, sm.logMonoTime['modelV2'] * 1e-9, d_rel,
-                                                              v_lead - model_v_ego, a_lead, list(lead.v)))
-    lead_dict['aLeadTau'] = float(self.vision_lead_accel.tau(index))
-    return lead_dict
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None
@@ -476,11 +418,8 @@ def main() -> None:
 
   from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
   honda_bosch_a = CP.brand == "honda" and CP.carFingerprint in VERIFIED_BOSCH_A_CARS and not CP.radarUnavailable
-  # Mazda leads are vision-only (GEN2 radar publishes no objects), so their closing speed is calibrated online
-  # and their braking is measured from their own speed track
   RD = RadarD(CP.radarDelay, adjacent_enabled=adjacent_enabled, radar_available=not CP.radarUnavailable,
-              honda_bosch_a_radar=honda_bosch_a, use_voacc=voacc_selected(params, CP),
-              vision_lead_speed_calibration=CP.brand == 'mazda', vision_lead_accel=CP.brand == 'mazda')
+              honda_bosch_a_radar=honda_bosch_a, use_voacc=voacc_selected(params, CP))
   set_core_affinity([3, 5])
 
   while 1:

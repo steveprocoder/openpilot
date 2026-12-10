@@ -29,8 +29,6 @@ from openpilot.starpilot.navigation.intent import NAVIGATION_BRAKE_MAGNITUDE, cr
 from openpilot.starpilot.navigation.slowdown import DEFAULT_SLOWDOWN_PERCENT
 from openpilot.starpilot.car.tesla.preap_adaptive import startup_owner as preap_adaptive_owner
 from openpilot.starpilot.longitudinal.vehicle_policy import forecast_should_stop, planner_cost_owner, far_follow_owner
-from openpilot.starpilot.longitudinal.approach_coast import lead_from as approach_lead_from, owner_for as approach_coast_owner
-from openpilot.starpilot.longitudinal.gap_breathing import owner_for as gap_breathing_owner
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling, select_cruise_ceiling, select_curve_ceiling
 from openpilot.starpilot.longitudinal.profile_runtime import (AppliedProfile, ProfileSmoother, ProfileTuning, SelectedProfileTuning,
                                                              TRAFFIC_CRUISE_BRAKE_MAGNITUDE)
@@ -46,14 +44,12 @@ from openpilot.starpilot.longitudinal.enhanced_stop_braking import distance_targ
 from openpilot.starpilot.longitudinal.follow_jerk import FollowJerk
 from openpilot.starpilot.longitudinal.highlander_cruise import owner_for as highlander_cruise_owner
 from openpilot.starpilot.longitudinal.lead_takeoff import LeadTakeoff, project as project_takeoff
-from openpilot.starpilot.longitudinal.gen2_takeoff import gen2_takeoff, no_lead_ramp as gen2_no_lead_ramp
 from openpilot.starpilot.longitudinal.lead_behavior import adjust as adjust_lead_behavior
 from openpilot.starpilot.longitudinal.hkg_vision_stop import owner_for as vision_stop_owner
 from openpilot.starpilot.car.ford.stopped_lead import owner_for as ford_stop_owner
 from openpilot.starpilot.car.volkswagen.stopped_lead import owner_for as vw_stop_owner
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApproachKey, project as project_approach
-from openpilot.starpilot.longitudinal.learned_delay import get_accel_from_plan_split
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
 
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
@@ -153,9 +149,6 @@ class LongitudinalPlanner:
     self.stop_speed = tuning.get("stop_speed", .3)
     self.max_accel_override = tuning.get("max_accel")
     self.mpc = LongitudinalMpc(dt=dt)
-    # radard calibrates Mazda vision-lead closing speed (vision_lead_speed); the MPC must accept the corrected vRel.
-    if CP.brand == 'mazda' and hasattr(self.mpc, 'calibrate_vision_lead_speed'):
-      self.mpc.calibrate_vision_lead_speed()
     self.model_lead_history = ModelLeadHistory()
     self.fcw = False
     self.dt = dt
@@ -176,9 +169,6 @@ class LongitudinalPlanner:
     self.lane_change_gap = LaneChangeGap()
     self.experimental_release = ExperimentalRelease()
     self.lead_approach = LeadApproach(dt, CP.longitudinalActuatorDelay)
-    # lookaheads for requests the powertrain meets and ones that need the brakes (plannerd sets them
-    # from longlagd's learned split); both are the car's delay until then
-    self.gas_delay = self.brake_delay = float(CP.longitudinalActuatorDelay)
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = init_a
@@ -205,16 +195,9 @@ class LongitudinalPlanner:
     self.lead_takeoff = LeadTakeoff()
     self.button_cruise = highlander_cruise_owner(CP, dt)
     self.vehicle_far_follow = far_follow_owner(CP, dt)
-    self.approach_coast = approach_coast_owner(CP, dt)
-    self.gap_breathing = gap_breathing_owner(CP, dt)
     self.vision_stop_buffer = vision_stop_owner(CP)
     self.ford_stop_approach = ford_stop_owner(CP, STOP_DISTANCE - .5) or vw_stop_owner(CP, STOP_DISTANCE - .5)
     self.preap_adaptive = preap_adaptive_owner(CP)
-
-  def set_long_delays(self, gas_delay: float, brake_delay: float):
-    self.gas_delay, self.brake_delay = float(gas_delay), float(brake_delay)
-    # lead reaction time is about how soon braking takes hold
-    self.lead_approach.actuator_delay = self.brake_delay
 
   def update(self, sm, *, cruise_ceiling: CruiseCeiling | None = None,
              profile_tuning: ProfileTuning | None = None, curve_ceiling: CurveCeiling | None = None,
@@ -236,8 +219,6 @@ class LongitudinalPlanner:
     self.plan_drive_id = drive_id
     model_y_no_lead_takeoff = (faster_lead_takeoff and self.CP.carFingerprint == 'TESLA_MODEL_Y' and
                                not any(lead.present for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo)))
-    gen2_no_lead_takeoff = (faster_lead_takeoff and gen2_takeoff(self.CP) and
-                            not any(lead.present for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo)))
     model_y_turn_takeoff = self.CP.carFingerprint == 'TESLA_MODEL_Y' and (
       sm['carState'].leftBlinker or sm['carState'].rightBlinker)
     faster_takeoffs = bool(faster_lead_takeoff and not model_y_no_lead_takeoff and not model_y_turn_takeoff)
@@ -360,14 +341,7 @@ class LongitudinalPlanner:
         follow_seconds=selected_follow, active=profile_eligible and not reset_state)
       if preap_acceleration_cap is not None:
         acceleration_cap = preap_acceleration_cap
-    mpc_radar_state = sm['radarState']
-    if self.gap_breathing is not None:
-      # the MPC plans with a smoothed lead speed while the lead is no threat, so the gap absorbs the lead's
-      # speed swings instead of the pedals (Mazda GEN2, gap_breathing.py)
-      mpc_radar_state = self.gap_breathing.radar_state(
-        sm['radarState'], float(v_ego), float(selected_follow), STOP_DISTANCE,
-        blocked=bool(reset_state or traffic_mode is not False or sm['carState'].standstill or sm['controlsState'].forceDecel))
-    self.mpc.update(mpc_radar_state, personality=sm['selfdriveState'].personality,
+    self.mpc.update(sm['radarState'], personality=sm['selfdriveState'].personality,
                     follow_seconds=follow if follow is not None else
                     (self.last_profile.follow_seconds if self.last_profile is not None else None),
                     acceleration_max=acceleration_cap, faster_takeoffs=faster_takeoffs,
@@ -429,21 +403,13 @@ class LongitudinalPlanner:
     # Save starting point for next iteration
     a_prev = self.output_a_target
 
-    def accel_from_delay(delay):
-      action_t = delay + DT_MDL
-      a_target = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
-                                     action_t=action_t)
-      return a_target, forecast_should_stop(self.CP, self.v_desired_trajectory, CONTROL_N_T_IDX, action_t,
-                                            fallback=should_stop(v_ego, a_target, self.stop_speed))
-    # A developer-tuned delay is a fixed override of both learned delays
-    gas_delay = brake_delay = self.action_delay_override
-    if gas_delay is None:
-      gas_delay, brake_delay = self.gas_delay, self.brake_delay
-    output_a_target_mpc, output_should_stop_mpc = get_accel_from_plan_split(accel_from_delay, v_ego,
-                                                                            gas_delay, brake_delay)
-    # base's single lookahead for the checks further down. Only GEN2 Mazda learns two different
-    # delays, and the checks it reaches (downhill coasting, force-stop braking) are about braking.
-    action_t = brake_delay + DT_MDL
+    action_delay = self.CP.longitudinalActuatorDelay if self.action_delay_override is None else self.action_delay_override
+    action_t = action_delay + DT_MDL
+    output_a_target_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
+                                              action_t=action_t)
+    output_should_stop_mpc = forecast_should_stop(
+      self.CP, self.v_desired_trajectory, CONTROL_N_T_IDX, action_t,
+      fallback=should_stop(v_ego, output_a_target_mpc, self.stop_speed))
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
     if (self.force_stop_plan.resume_override and not self.force_stop_plan.forcing and
@@ -683,19 +649,6 @@ class LongitudinalPlanner:
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]
-    if self.approach_coast is not None:
-      # A slower lead caps the throttle at what coasting can still take back; braking stays the MPC's.
-      orientation = sm['carControl'].orientationNED
-      # Traffic Mode follows the car ahead tightly, so it hands the throttle back like a lost lead
-      approach_leads = [] if traffic_mode is not False else [
-        lead for lead in (approach_lead_from(sm['radarState'].leadOne), approach_lead_from(sm['radarState'].leadTwo)) if lead is not None]
-      approach_target = self.approach_coast.step(
-        approach_leads, float(v_ego), float(orientation[1]) if len(orientation) == 3 else 0.0, float(self.mpc.params[0, 4]),
-        STOP_DISTANCE, float(accel_ceiling), float(a_prev),
-        blocked=bool(reset_state or not profile_eligible or self.fcw or sm['carState'].standstill or
-                     sm['carState'].gasPressed or sm['carState'].brakePressed or sm['controlsState'].forceDecel))
-      if approach_target is not None:
-        candidates.append((approach_target, LongitudinalPlanSource.cruise, False))
     if (self.force_stop_distance_braking and self.force_stop_plan.forcing and self.force_stop_plan.obstacle_m is not None and
         (not self.kona_distance_handoff or self.force_stop_plan.should_stop)):
       stop_target = distance_target(v_ego, sm['carState'].aEgo, self.force_stop_plan.obstacle_m, action_t,
@@ -778,9 +731,6 @@ class LongitudinalPlanner:
     if model_y_no_lead_takeoff and not reset_state and not self.output_should_stop and abs(v_ego) <= MIN_ALLOW_THROTTLE_SPEED:
       # Cruise can be preloaded while CEM holds the brakes. Ramp from the published target when it releases.
       output_a_target = min(output_a_target, max(0., a_prev) + J_CRUISE_VALS[0] * self.dt)
-    if gen2_no_lead_takeoff and not reset_state and not self.output_should_stop:
-      # Mazda GEN2: the Model Y no-lead ramp, held to 5 m/s; the lag and the routes are in gen2_takeoff.py
-      output_a_target = gen2_no_lead_ramp(output_a_target, a_prev, v_ego, self.dt)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, 0. if downhill_error is not None else accel_ceiling)
 
     self.extra_boost_mps2 = 0.

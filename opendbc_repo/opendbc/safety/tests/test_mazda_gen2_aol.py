@@ -41,11 +41,11 @@ class TestMazdaGen2Aol(unittest.TestCase):
     return self.packer.make_can_msg_safety(name, bus, fields)
 
   def feed(self, main=True, cruise=False, reverse=False, violation=False, speed=80, brake=False,
-           buttons=0, omit=None, request=1, gas=False, crz=None):
+           buttons=0, omit=None, request=1):
     self.time += 10_000
     self.safety.set_timer(self.time)
     sources = (
-      ('CRUZE_STATE', 0, {'CRZ_STATE': crz if crz is not None else 2 if cruise else int(main)}),
+      ('CRUZE_STATE', 0, {'CRZ_STATE': 2 if cruise else int(main)}),
       ('CRZ_BTNS', 0, {'RES': int(buttons == 1), 'SET_M': int(buttons == 2), 'CAN': int(buttons == 3)}),
       ('TI_FEEDBACK', 1, {'STEER_TORQUE_SENSOR': 0,
                           'CPU_0_VIOL': int(violation), 'CPU_0_STATE': 3, 'CPU_1_STATE': 3,
@@ -53,7 +53,7 @@ class TestMazdaGen2Aol(unittest.TestCase):
       # Captures from the target car show GEAR originating on camera bus 2.
       ('GEAR', 2, {'GEAR': 12 if reverse else 4}),  # GEN2: 1..6 = D, 12 = R
       ('SPEED', 2, {'SPEED': speed}),
-      ('ENGINE_DATA', 2, {'PEDAL_GAS': 100 if gas else 0}),   # required GEN2 rx check (0x202, 100 Hz)
+      ('ENGINE_DATA', 2, {'PEDAL_GAS': 0}),   # required GEN2 rx check (0x202, 100 Hz)
       ('BRAKE_PEDAL_SLOW', 0, {'BRAKE_PEDAL_PRESSED': int(brake)}),
     )
     for name, bus, fields in sources:
@@ -110,38 +110,6 @@ class TestMazdaGen2Aol(unittest.TestCase):
     self.feed(brake=True)
     self.assertFalse(self.safety.get_controls_allowed())
     self.assertEqual(self.safety.aol_get_permission_mask(), 1)
-
-  def test_engaging_with_the_pedal_down_grants_lateral_only(self):
-    # SET with the accelerator held engages as gas override (CRZ_STATE 4); the host arms on it, so the panda must too.
-    self.configure()
-    for _ in range(12):
-      self.feed(request=0)
-    for _ in range(3):
-      self.feed(gas=True, request=0)
-    self.feed(crz=4, gas=True, request=3)
-    self.assertTrue(self.safety.get_controls_allowed())
-    self.assertEqual(self.safety.aol_get_permission_mask(), 3)
-    self.feed(cruise=True, request=3)
-    self.assertEqual(self.safety.aol_get_permission_mask(), 3)
-    # Cancel ends the ordinary engagement; the token keeps lateral and never longitudinal.
-    self.feed(request=3)
-    self.assertFalse(self.safety.get_controls_allowed())
-    self.assertEqual(self.safety.aol_get_permission_mask(), 1)
-    self.assertTrue(self.safety.safety_tx_hook(self.packet('EPS_LKAS', {'LKAS_REQUEST': 45}, bus=1)))
-
-  def test_gas_held_engage_still_needs_a_neutral_observation_and_no_brake(self):
-    self.configure()
-    for _ in range(12):
-      self.feed(crz=4, gas=True, request=0)  # already engaged when observation began: no edge, no token
-    self.feed(gas=True, request=3)
-    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
-    self.configure()
-    for _ in range(12):
-      self.feed(request=0)
-    self.feed(gas=True, brake=True, request=0)
-    self.feed(crz=4, gas=True, brake=True, request=3)
-    self.feed(request=3)
-    self.assertEqual(self.safety.aol_get_permission_mask(), 0)  # the brake still blocks the grant
 
   def test_ti_fault_revokes_token_without_an_intervening_tx_query(self):
     self.configure()
