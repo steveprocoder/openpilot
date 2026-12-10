@@ -66,13 +66,20 @@ def _mazda_request_slew(CP):
     return None
 
 
-# Mazda3 2019 (TI2) speed-dependent steering gain. Measured on this car (drives 00000084-000000a1, engaged,
-# no driver torque, bends above 0.5 m/s^2): the car reached 93-94% of the requested curvature up to 31 mph,
-# 90% at 31-40 mph and 81-83% above 40 mph. The gain multiplies the final torque request, so the torque
-# curve's shape is unchanged and at 1.18 the hardest recorded bend still stays below full torque (0.90).
-# 1.0 at town and roundabout speeds; it rises smoothly with vEgo, never in steps.
-MAZDA_SPEED_GAIN_BP = [30 * CV.MPH_TO_MS, 45 * CV.MPH_TO_MS]
-MAZDA_SPEED_GAIN_V = [1.0, 1.18]
+# Mazda3 2019 (TI2) extra steering gain for real bends on fast country roads. Measured on this car (drives
+# 00000084-000000a1, engaged, no driver torque, bends above 0.5 m/s^2): the car reached 93-94% of the requested
+# curvature up to 31 mph, 90% at 31-40 mph and 81-83% above 40 mph. Motorway driving already felt right, so
+# the extra gain is limited to where the understeer is felt:
+# - speed: 1.0 up to 30 mph (town, roundabouts), full 45-60 mph, back to 1.0 by 66 mph (motorway unchanged);
+# - bend: 1.0 below 0.4 m/s^2 of requested lateral acceleration, so small corrections on straights are never
+#   amplified; full gain from 1.0 m/s^2.
+# It multiplies the final torque request, so the torque curve's shape is unchanged; at 1.18 the hardest recorded
+# bend still stays below full torque (0.90). Both weights change smoothly, never in steps.
+MAZDA_BEND_GAIN = 0.18
+MAZDA_BEND_GAIN_SPEED_BP = [30 * CV.MPH_TO_MS, 45 * CV.MPH_TO_MS, 60 * CV.MPH_TO_MS, 66 * CV.MPH_TO_MS]
+MAZDA_BEND_GAIN_SPEED_W = [0.0, 1.0, 1.0, 0.0]
+MAZDA_BEND_GAIN_LAT_BP = [0.4, 1.0]
+MAZDA_BEND_GAIN_LAT_W = [0.0, 1.0]
 
 
 def _mazda_speed_gain(CP) -> bool:
@@ -190,7 +197,9 @@ class LatControlTorque(LatControl):
     )
     if self.mazda_speed_gain and active:
       command, angle, pid_log = result
-      gain = float(np.interp(CS.vEgo, MAZDA_SPEED_GAIN_BP, MAZDA_SPEED_GAIN_V))
+      desired_lat_accel = abs(float(desired_curvature)) * CS.vEgo ** 2
+      gain = 1.0 + MAZDA_BEND_GAIN * (float(np.interp(CS.vEgo, MAZDA_BEND_GAIN_SPEED_BP, MAZDA_BEND_GAIN_SPEED_W)) *
+                                      float(np.interp(desired_lat_accel, MAZDA_BEND_GAIN_LAT_BP, MAZDA_BEND_GAIN_LAT_W)))
       result = float(np.clip(float(command) * gain, -self.steer_max, self.steer_max)), angle, pid_log
     return self._apply_request_slew(active, result)
 
