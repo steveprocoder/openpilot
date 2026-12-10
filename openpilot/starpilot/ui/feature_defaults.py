@@ -52,9 +52,8 @@ FLOAT_SPECS = {
   **dict.fromkeys((*BOOST_STRENGTH_KEYS.values(), BOOST_KEYS["traffic"]), (0.0, MAX_BOOST_PERCENT, 5.0, "%")),
   SURPLUS_KEY: (0, MAX_SURPLUS_MPH, 1, "mph"),
   "ForceStopDistanceOffset": (-20, 20, 1, "ft"),
-  # Mazda: TI2 steering feel (driver-torque assist multiplier) and steering gain (torque table scale).
+  # Mazda: TI2 steering feel (driver-torque assist multiplier).
   "MazdaTi2SteerFeel": (0.8, 1.5, 0.05, "x"),
-  "MazdaSteerTorqueScale": (0.8, 1.5, 0.05, "x"),
   # Lane-change kick: minimum sideways acceleration toward the target lane at the start of a change.
   "LaneChangeKickStrength": (0.2, 1.0, 0.05, "m/s²"),
   "LaneCenterOffset": (-0.3, 0.3, 0.01, "m"),

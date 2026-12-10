@@ -12,40 +12,8 @@ from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
 
-MAZDA_STEER_GAINS = (1.0, 1.1, 1.2, 1.3)
-
-
 def _gain_label(value: float) -> str:
   return f"{value:.1f}" if round(value, 1) == value else f"{value:.2f}"
-
-
-class MazdaSteerGainToggle(BigMultiToggle):
-  """MazdaSteerTorqueScale: steps through the offered gains and saves the chosen one.
-
-  The car reads the gain once at startup, so a change asks for a restart. A value saved
-  elsewhere (0.8-1.5) that is not one of the offered steps is shown as its own option.
-  """
-
-  def __init__(self, params):
-    super().__init__("mazda steering gain", [_gain_label(g) for g in MAZDA_STEER_GAINS], select_callback=self._on_select,
-                     description="Scales Mazda steering torque (whole steering controller). 1.0 is stock.\n" +
-                                 "Raise it if the car weaves or under-steers in curves. Applies after the next startup.")
-    self._params = params
-    self.refresh()
-
-  def refresh(self):
-    from opendbc.car.mazda.interface import steer_torque_scale
-    current = _gain_label(steer_torque_scale(self._params))
-    gains = [_gain_label(g) for g in MAZDA_STEER_GAINS]
-    if current not in gains:
-      gains = sorted(gains + [current], key=float)
-    self._options = gains
-    self.set_value(current)
-
-  def _on_select(self, label: str):
-    from opendbc.car.mazda.interface import STEER_TORQUE_SCALE_PARAM
-    self._params.put(STEER_TORQUE_SCALE_PARAM, float(label), block=True)
-    restart_needed_callback()
 
 
 MAZDA_TI2_STEER_FEELS = (0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5)
@@ -85,13 +53,6 @@ def _mazda_ti2_car() -> bool:
     return False
   from opendbc.car.mazda.values import MazdaSafetyFlags
   return bool(int(ui_state.CP.flags) & int(MazdaSafetyFlags.GEN2 | MazdaSafetyFlags.GEN3))
-
-
-def _mazda_siglin_car() -> bool:
-  if ui_state.CP is None or ui_state.CP.brand != "mazda":
-    return False
-  from opendbc.car.mazda.interface import NON_LINEAR_TORQUE_PARAMS
-  return ui_state.CP.carFingerprint in NON_LINEAR_TORQUE_PARAMS
 
 
 
@@ -148,7 +109,6 @@ class TogglesLayoutMici(NavScroller):
     mazda_nofsc = BigParamControl("no stock FSC", "NoFSC", toggle_callback=restart_needed_callback)
     mazda_blendedacc = BigParamControl("blended ACC", "BlendedACC", toggle_callback=restart_needed_callback)
     mazda_manualtransmission = BigParamControl("manual transmission", "ManualTransmission", toggle_callback=restart_needed_callback)
-    self._mazda_steer_gain = MazdaSteerGainToggle(ui_state.params)
     self._mazda_ti2_steer_feel = MazdaTi2SteerFeelToggle(ui_state.params)
     mazda_smooth_request = BigParamControl("smooth steering request", "MazdaSmoothSteerRequest",
                                            toggle_callback=restart_needed_callback)
@@ -180,7 +140,6 @@ class TogglesLayoutMici(NavScroller):
       mazda_nofsc,
       mazda_blendedacc,
       mazda_manualtransmission,
-      self._mazda_steer_gain,
       self._mazda_ti2_steer_feel,
       mazda_smooth_request,
       mazda_dash_speed_sync,
@@ -214,12 +173,10 @@ class TogglesLayoutMici(NavScroller):
     mazda_nofsc.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda")
     mazda_blendedacc.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda")
     mazda_manualtransmission.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda")
-    self._mazda_steer_gain.set_visible(_mazda_siglin_car)
     mazda_smooth_request.set_visible(_mazda_ti2_car)
     mazda_smooth_request.set_enabled(lambda: not ui_state.engaged)
     mazda_dash_speed_sync.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda" and bool(int(ui_state.CP.flags) & 2))
     mazda_dash_speed_sync.set_enabled(lambda: not ui_state.engaged)
-    self._mazda_steer_gain.set_enabled(lambda: not ui_state.engaged)
     self._mazda_ti2_steer_feel.set_visible(_mazda_ti2_car)
     self._mazda_ti2_steer_feel.set_enabled(lambda: not ui_state.engaged)
     record_front.set_enabled(False if ui_state.params.get_bool("RecordFrontLock") else (lambda: not ui_state.engaged))
@@ -247,8 +204,6 @@ class TogglesLayoutMici(NavScroller):
   def _update_toggles(self):
     ui_state.update_params()
     self._initial_cruise_speed.refresh()
-    if hasattr(self, "_mazda_steer_gain"):
-      self._mazda_steer_gain.refresh()
     if hasattr(self, "_mazda_ti2_steer_feel"):
       self._mazda_ti2_steer_feel.refresh()
 

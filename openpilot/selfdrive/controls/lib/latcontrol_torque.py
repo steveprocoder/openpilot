@@ -66,6 +66,22 @@ def _mazda_request_slew(CP):
     return None
 
 
+# Mazda3 2019 (TI2) speed-dependent steering gain. Measured on this car (drives 00000084-000000a1, engaged,
+# no driver torque, bends above 0.5 m/s^2): the car reached 93-94% of the requested curvature up to 31 mph,
+# 90% at 31-40 mph and 81-83% above 40 mph. The gain multiplies the final torque request, so the torque
+# curve's shape is unchanged and at 1.18 the hardest recorded bend still stays below full torque (0.90).
+# 1.0 at town and roundabout speeds; it rises smoothly with vEgo, never in steps.
+MAZDA_SPEED_GAIN_BP = [30 * CV.MPH_TO_MS, 45 * CV.MPH_TO_MS]
+MAZDA_SPEED_GAIN_V = [1.0, 1.18]
+
+
+def _mazda_speed_gain(CP) -> bool:
+  try:
+    return str(CP.brand) == 'mazda' and str(CP.carFingerprint) == 'MAZDA_3_2019'
+  except Exception:
+    return False
+
+
 class LatControlTorque(LatControl):
   def __init__(self, CP, CI, dt, *, controller_mode: ControllerMode | None = None, turn_assist: bool = False):
     super().__init__(CP, CI, dt)
@@ -125,6 +141,7 @@ class LatControlTorque(LatControl):
     self.request_slew = _mazda_request_slew(CP)
     self.request_slew_last = 0.0
     self.request_slew_limited = False
+    self.mazda_speed_gain = _mazda_speed_gain(CP)
 
   def update_torque_parameters(self, latAccelFactor, latAccelOffset, friction):
     if self.starpilot_extension is not None:
@@ -171,6 +188,10 @@ class LatControlTorque(LatControl):
     result = auto_stages.apply_selected_output(
       self, CS, VM, params, desired_curvature, result, active=active, limited=steer_limited_by_safety or curvature_limited, curvature_limited=curvature_limited
     )
+    if self.mazda_speed_gain and active:
+      command, angle, pid_log = result
+      gain = float(np.interp(CS.vEgo, MAZDA_SPEED_GAIN_BP, MAZDA_SPEED_GAIN_V))
+      result = float(np.clip(float(command) * gain, -self.steer_max, self.steer_max)), angle, pid_log
     return self._apply_request_slew(active, result)
 
   def _apply_request_slew(self, active, result):

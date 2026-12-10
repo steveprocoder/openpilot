@@ -146,12 +146,6 @@ def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]
                           "How much the TI2 multiplies your steering effort before the power steering sees it. "
                           "1.0 is standard; higher makes the steering lighter. Some markets need a different value "
                           "(for example 1.2). Applies after the next startup."))
-    from opendbc.car.mazda.interface import NON_LINEAR_TORQUE_PARAMS
-    if str(getattr(cp, "carFingerprint", "")) in NON_LINEAR_TORQUE_PARAMS:
-      row = self._number_row("MazdaSteerTorqueScale", "Steering Gain", mazda_allowed)
-      rows.append(replace(row, reason=row.reason or
-                          "Scales how strongly StarPilot steers (the whole steering controller). 1.0 is stock; raise it "
-                          "if the car weaves or under-steers in curves. Applies after the next startup."))
   pedal_capability = self._pedal_setup_capability()
   if pedal_capability is not None:
     from opendbc.car.gm.values import GMFlags

@@ -1546,7 +1546,7 @@ class FeatureSettingsOwner:
       source_key = PERSONALITY_PROFILES_PARAM
       group = "long"
     elif key in ("TorqueInterceptorEnabled", "RadarInterceptorEnabled", "NoMRCC", "NoFSC", "BlendedACC", "ManualTransmission",
-                 "MazdaTi2SteerFeel", "MazdaSteerTorqueScale", "MazdaSmoothSteerRequest", "MazdaDashSpeedSync"):
+                 "MazdaTi2SteerFeel", "MazdaSmoothSteerRequest", "MazdaDashSpeedSync"):
       source_key, group = key, "parked_preferences"
     elif key in ("LaneChangeKick", "LaneChangeKickStrength"):
       source_key, group = key, "lane_change"
