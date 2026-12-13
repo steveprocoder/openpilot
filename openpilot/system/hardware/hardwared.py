@@ -45,6 +45,12 @@ TEMP_TAU = 5.   # 5s time constant
 DISCONNECT_TIMEOUT = 5.  # wait 5 seconds before going offroad after disconnect so you get an alert
 PANDA_STATES_TIMEOUT = round(1000 / SERVICE_LIST['pandaStates'].frequency * 1.5)  # 1.5x the expected pandaState frequency
 ONROAD_CYCLE_TIME = 1  # seconds to wait offroad after requesting an onroad cycle
+# CAN-only ignition (e.g. Mazda GEN2, no ignition line): for a few seconds after the car switches off, the car's
+# modules keep talking and ignition reads on again for under a second, which started a 0.8 s route with no
+# video after most drives (Dec 2026). While offroad, ignition must stay on this long before it counts. It is
+# longer than the panda's own hold (CAN ignition stays on for up to 3 s after the last frame if the bus goes
+# quiet). Ignition off, and ignition while already onroad, still apply at once.
+IGNITION_ON_DEBOUNCE_S = 3.5
 
 class Chestnut:
   # flash before going onroad, modeld ignores chestnut until the product string matches
@@ -276,6 +282,7 @@ def hardware_thread(end_event, hw_queue, power_telemetry: PowerTelemetry) -> Non
   drive_mode = Mode.AUTO
   physical_ignition_prev = None
   requested_onroad_prev = None
+  ignition_raw_since: float | None = None  # when the pandas' ignition last turned on (see IGNITION_ON_DEBOUNCE_S)
   power_monitor = PowerMonitoring()
 
   uptime_offroad: float = params.get("UptimeOffroad", return_default=True)
@@ -309,13 +316,22 @@ def hardware_thread(end_event, hw_queue, power_telemetry: PowerTelemetry) -> Non
     if sm.updated['pandaStates'] and len(pandaStates) > 0:
 
       # Set ignition based on any panda connected
-      onroad_conditions["ignition"] = any(ps.ignitionLine or ps.ignitionCan for ps in pandaStates if ps.pandaType != log.PandaState.PandaType.unknown)
+      raw_ignition = any(ps.ignitionLine or ps.ignitionCan for ps in pandaStates if ps.pandaType != log.PandaState.PandaType.unknown)
+      now = time.monotonic()
+      if not raw_ignition:
+        if ignition_raw_since is not None and started_ts is None and now - ignition_raw_since < IGNITION_ON_DEBOUNCE_S:
+          cloudlog.event("ignition blip ignored", seconds=round(now - ignition_raw_since, 2))
+        ignition_raw_since = None
+      elif ignition_raw_since is None:
+        ignition_raw_since = now
+      onroad_conditions["ignition"] = raw_ignition and (started_ts is not None or now - ignition_raw_since >= IGNITION_ON_DEBOUNCE_S)
 
       pandaState = pandaStates[0]
 
       in_car = pandaState.harnessStatus != log.PandaState.HarnessStatus.notConnected
 
     elif (time.monotonic() - sm.recv_time['pandaStates']) > DISCONNECT_TIMEOUT:
+      ignition_raw_since = None
       if onroad_conditions["ignition"]:
         onroad_conditions["ignition"] = False
         cloudlog.error("panda timed out onroad")

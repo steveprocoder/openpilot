@@ -4,6 +4,7 @@ from openpilot.starpilot.galaxy.companion import phone_uplink_active
 import json
 import os
 import random
+import re
 import requests
 import threading
 import time
@@ -47,6 +48,36 @@ class FakeResponse:
   def __init__(self):
     self.status_code = 200
     self.request = FakeRequest()
+
+
+# After the car switches off, the device sometimes opens a route for a moment: about a minute, with no camera
+# files. Uploading its qlogs makes an empty "drive" on the connect site. A real drive records video from its
+# first segment, so a route of at most STUB_MAX_SEGMENTS segments (under two minutes) in which no segment has
+# a video file is never uploaded.
+VIDEO_FILES = frozenset(("fcamera.hevc", "ecamera.hevc", "dcamera.hevc", "qcamera.ts"))
+SEGMENT_NAME = re.compile(r'(.+)--(\d+)')
+STUB_MAX_SEGMENTS = 2
+
+
+def is_videoless_stub(root: str, logdir: str, names: list[str]) -> bool:
+  """A segment of a short route (at most STUB_MAX_SEGMENTS segments) in which no segment has a video file."""
+  match = SEGMENT_NAME.fullmatch(logdir)
+  if match is None or int(match.group(2)) >= STUB_MAX_SEGMENTS or any(name in VIDEO_FILES for name in names):
+    return False
+  route = match.group(1)
+  if os.path.exists(os.path.join(root, f"{route}--{STUB_MAX_SEGMENTS}")):
+    return False
+  for segment in range(STUB_MAX_SEGMENTS):
+    if segment == int(match.group(2)):
+      continue
+    try:
+      if any(name in VIDEO_FILES for name in os.listdir(os.path.join(root, f"{route}--{segment}"))):
+        return False
+    except FileNotFoundError:
+      continue
+    except OSError:
+      return False
+  return True
 
 
 def get_directory_sort(d: str) -> list[str]:
@@ -99,6 +130,8 @@ class Uploader:
     self.settled: dict[str, float] = {}
     # Seconds to yield after scanning each unsettled route (set by main() while driving).
     self.scan_pause = 0.0
+    # Video-less one-segment routes already logged as skipped (see is_videoless_stub).
+    self.skipped_stubs: set[str] = set()
 
   def list_upload_files(self, metered: bool) -> Iterator[tuple[str, str, str]]:
     r = self.params.get("AthenadRecentlyViewedRoutes")
@@ -125,6 +158,12 @@ class Uploader:
         continue
 
       if any(name.endswith(".lock") for name in names):
+        continue
+
+      if is_videoless_stub(self.root, logdir, names):
+        if logdir not in self.skipped_stubs:
+          self.skipped_stubs.add(logdir)
+          cloudlog.event("uploader_skipped_videoless_stub", logdir=logdir, files=sorted(names))
         continue
 
       if self.scan_pause:
