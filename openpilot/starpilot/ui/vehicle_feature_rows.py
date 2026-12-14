@@ -141,6 +141,14 @@ def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]
                                    "on the dash matches it. Your own cruise buttons always win until the next new limit. "
                                    "Test feature: it checks which side of the harness the Mazda listens on and logs the "
                                    "result. Applies after the next startup."))
+        rows.append(self._bool_row("MazdaRadarLeadCheck", "Radar Lead Check", mazda_allowed,
+                                   "Ignore a camera-only car more than 40 m ahead when the Mazda radar has reported "
+                                   "no car ahead for a second and the camera is not confident, for example a car in the "
+                                   "next lane on a bend. The radar never asks for braking. Applies after the next startup."))
+        rows.append(self._bool_row("MazdaLeadSpeedCorrection", "Lead Speed Correction", mazda_allowed,
+                                   "For camera-only cars more than 40-50 m ahead, remove the camera's usual overestimate of "
+                                   "how fast you are closing in and smooth out sudden jumps, so the car does not brake early "
+                                   "for a slightly slower car far ahead. Close cars are untouched. Applies after the next startup."))
       row = self._number_row("MazdaTi2SteerFeel", "TI2 Steering Feel", mazda_allowed)
       rows.append(replace(row, reason=row.reason or
                           "How much the TI2 multiplies your steering effort before the power steering sees it. "

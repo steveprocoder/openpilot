@@ -116,6 +116,14 @@ class TogglesLayoutMici(NavScroller):
                                             description="Tap SET+/SET- so the Mazda's set speed follows Speed Limit Control.\n" +
                                                         "Your own cruise buttons win until the next new limit.",
                                             toggle_callback=restart_needed_callback)
+    mazda_radar_lead_check = BigParamControl("radar lead check", "MazdaRadarLeadCheck",
+                                             description="Ignore far camera-only cars the Mazda radar says are not ahead.\n" +
+                                                         "The radar never asks for braking.",
+                                             toggle_callback=restart_needed_callback)
+    mazda_lead_speed_correction = BigParamControl("lead speed correction", "MazdaLeadSpeedCorrection",
+                                                  description="Tone down the camera's closing speed for far cars.\n" +
+                                                              "Close cars are untouched.",
+                                                  toggle_callback=restart_needed_callback)
     lane_change_kick = BigParamControl("lane change kick", "LaneChangeKick",
                                        description="Give the start of a lane change a firmer push when the model begins too gently.\n" +
                                                    "First 1.5 s only; stops if you steer against it. Strength is in Galaxy.")
@@ -143,6 +151,8 @@ class TogglesLayoutMici(NavScroller):
       self._mazda_ti2_steer_feel,
       mazda_smooth_request,
       mazda_dash_speed_sync,
+      mazda_radar_lead_check,
+      mazda_lead_speed_correction,
     ])
 
     # Toggle lists
@@ -177,6 +187,10 @@ class TogglesLayoutMici(NavScroller):
     mazda_smooth_request.set_enabled(lambda: not ui_state.engaged)
     mazda_dash_speed_sync.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda" and bool(int(ui_state.CP.flags) & 2))
     mazda_dash_speed_sync.set_enabled(lambda: not ui_state.engaged)
+    mazda_radar_lead_check.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda" and bool(int(ui_state.CP.flags) & 2))
+    mazda_radar_lead_check.set_enabled(lambda: not ui_state.engaged)
+    mazda_lead_speed_correction.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda" and bool(int(ui_state.CP.flags) & 2))
+    mazda_lead_speed_correction.set_enabled(lambda: not ui_state.engaged)
     self._mazda_ti2_steer_feel.set_visible(_mazda_ti2_car)
     self._mazda_ti2_steer_feel.set_enabled(lambda: not ui_state.engaged)
     record_front.set_enabled(False if ui_state.params.get_bool("RecordFrontLock") else (lambda: not ui_state.engaged))

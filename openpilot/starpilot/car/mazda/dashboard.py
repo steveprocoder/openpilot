@@ -14,10 +14,30 @@ def capable(cp):
   return (cp.brand == 'mazda' and cp.carFingerprint in DASHBOARD_CARS and int(cp.flags) == int(MazdaSafetyFlags.GEN1) and not cp.notCar)
 
 
+def radar_lead_capable(cp):
+  # GEN2 with the stock Mazda radar cruise (CRUZE_STATE carries its lead report).
+  return (cp.brand == 'mazda' and bool(int(cp.flags) & int(MazdaSafetyFlags.GEN2)) and
+          not int(cp.flags) & int(MazdaSafetyFlags.NO_MRCC) and not cp.notCar)
+
+
 def compose(cp, parsed, state, message, *, car_state_stamp):
+  if radar_lead_capable(cp):
+    message = write_radar_lead(parsed, state, message, car_state_stamp=car_state_stamp)
   if not capable(cp):
     return message
   return write_stop_sign(parsed, state, message, car_state_stamp=car_state_stamp)
+
+
+def write_radar_lead(parsed, state, message, *, car_state_stamp):
+  """Stock radar lead report for radard's vision-lead check; observation only."""
+  if message is None:
+    message = messaging.new_message('starpilotCarState', valid=bool(state.canValid), logMonoTime=car_state_stamp)
+    message.starpilotCarState.sourceCarStateMonoTime = car_state_stamp
+  lead = getattr(parsed, 'stock_radar_lead', 0)
+  known = state.canValid and not state.canTimeout and lead in (1, 2)
+  message.starpilotCarState.mazdaRadarLead = int(lead) if known else 0
+  message.starpilotCarState.mazdaRadarLeadBars = int(getattr(parsed, 'stock_radar_lead_bars', 0)) if known else 0
+  return message
 
 
 def write_stop_sign(parsed, state, message, *, car_state_stamp):

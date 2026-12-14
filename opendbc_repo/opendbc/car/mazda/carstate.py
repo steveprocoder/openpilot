@@ -70,6 +70,10 @@ class CarState(CarStateBase):
     self.decel_button = 0
     self.cancel_button = 0
     self.dashboard_stop_sign = None
+    # GEN2 stock radar lead report from CRUZE_STATE: 0 unknown (stock cruise not
+    # active, so the radar does not report), 1 no lead, 2 lead. Bars 0..4, nearer is higher.
+    self.stock_radar_lead = 0
+    self.stock_radar_lead_bars = 0
 
     self.ti_ramp_down = False
     self.ti_version = 1
@@ -319,6 +323,14 @@ class CarState(CarStateBase):
       ret.cruiseState.speed = cp.vl["CRUZE_STATE"]["CRZ_SPEED"] * unit_conversion
       ret.cruiseState.enabled = (cp.vl["CRUZE_STATE"]["CRZ_STATE"] >= 2)
       ret.cruiseState.available = (cp.vl["CRUZE_STATE"]["CRZ_STATE"] != 0)
+      # The radar only reports its lead while stock cruise is active (CRZ_STATE 2/4);
+      # during a driver override (1) or with cruise off it is not a "no lead" report.
+      if ret.cruiseState.enabled and cp.can_valid:
+        self.stock_radar_lead = 2 if cp.vl["CRUZE_STATE"]["RADAR_HAS_LEAD"] else 1
+        self.stock_radar_lead_bars = int(cp.vl["CRUZE_STATE"]["RADAR_LEAD_BARS"])
+      else:
+        self.stock_radar_lead = 0
+        self.stock_radar_lead_bars = 0
     else:
       ret.cruiseState.speed = cp_body.vl["CRUZE_STATE"]["CRZ_SPEED"] * unit_conversion
       ret.cruiseState.enabled = (cp_body.vl["CRUZE_STATE"]["CRZ_STATE"] >= 3)
