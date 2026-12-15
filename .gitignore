@@ -1,4 +1,5 @@
 venv/
+my_logs/
 .venv/
 .ci_cache
 .env
@@ -145,3 +146,6 @@ openpilot/selfdrive/modeld/models/*.unchunked
 
 openpilot/starpilot/flm/_primitive_walk.cpp
 openpilot/starpilot/ui/native/_ribbon.cpp
+
+# Bundled VASM DSP runtime required by the spot-monitor backend.
+!starpilot/assets/vision_models/vasm/*.so
