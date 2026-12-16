@@ -99,6 +99,13 @@ def _mazda_speed_gain(CP) -> bool:
 # removes the frame-to-frame jitter while still applying friction within a fraction of a second.
 MAZDA_FRICTION_TAU_S = 0.08
 
+# Mazda GEN2 request averaging. The model updates at 20 Hz and lane centering steps with it, so the requested curvature
+# reaches this 100 Hz controller as a staircase: on drives 000000d0-000000d3 the first control frame after each model
+# update moved the request by 0.021 m/s^2 on average (~130 torque counts in one frame against the 45-count limit),
+# about 17x any other frame, and half of each step came from lane centering. Averaging the request over one model
+# period turns each step into a ramp, for about 20 ms of added delay.
+MAZDA_CURVATURE_AVERAGE_FRAMES = 5
+
 # Mazda GEN2 turn-in lead. Torque may only rise 45 counts (of 8000) per frame, so a fast turn-in spends ~1-1.5 s on a
 # straight torque ramp; the car then lagged its target by 0.3-0.5 s and overshot as the target fell (56 turn-ins on
 # drives 000000d0-000000d3, peak reached ~0.9 of target, overshoot 0.2 m/s^2 median). When the requested lateral
@@ -190,6 +197,7 @@ class LatControlTorque(LatControl):
     # carries it, at 0.0 unless Mazda GEN2).
     self.mazda_gen2 = _mazda_gen2_torque(CP)
     self.mazda_friction = 0.0
+    self.mazda_curvature_window = deque(maxlen=MAZDA_CURVATURE_AVERAGE_FRAMES)
 
   def update_torque_parameters(self, latAccelFactor, latAccelOffset, friction):
     if self.starpilot_extension is not None:
@@ -229,8 +237,13 @@ class LatControlTorque(LatControl):
     # integrator), exactly as when the car's own limiter held it back.
     if self.request_slew is not None and self.request_slew_limited:
       steer_limited_by_safety = True
-    if self.mazda_gen2 and not active:
-      self.mazda_friction = 0.0
+    if self.mazda_gen2:
+      if not active:
+        self.mazda_friction = 0.0
+      curvature = float(desired_curvature)
+      if math.isfinite(curvature):
+        self.mazda_curvature_window.append(curvature)
+        desired_curvature = sum(self.mazda_curvature_window) / len(self.mazda_curvature_window)
     self.flm_surface = self.flm_source.sample(active=active, speed=CS.vEgo)
     if self.manual_flm_effects is not None:
       self.manual_flm_effects.begin_frame()
