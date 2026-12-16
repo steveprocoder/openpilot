@@ -90,6 +90,38 @@ def _mazda_speed_gain(CP) -> bool:
     return False
 
 
+# Mazda GEN2 (TI2) friction smoothing. On drives 000000d0-000000d3 (Dec 2026) the torque request kept moving faster
+# than the 45-count/frame rate limit allows, so torque sat at the rate limit 55-62% of engaged frames, the
+# integrator stayed frozen ~70% of the time and Auto Learn discarded 61-70% of samples as limited. Most of that
+# movement was the friction term: its input (error + jerk) sat inside the steep +-0.30 zone 76% of the time, where
+# the supplied tune (0.33 x 1.45 / 0.30 ~ 1.6) multiplies frame-to-frame error noise. Steering-angle steps explained
+# only ~4%. The friction contribution is passed through a short first-order filter (time constant below), which
+# removes the frame-to-frame jitter while still applying friction within a fraction of a second.
+MAZDA_FRICTION_TAU_S = 0.08
+
+# Mazda GEN2 turn-in lead. Torque may only rise 45 counts (of 8000) per frame, so a fast turn-in spends ~1-1.5 s on a
+# straight torque ramp; the car then lagged its target by 0.3-0.5 s and overshot as the target fell (56 turn-ins on
+# drives 000000d0-000000d3, peak reached ~0.9 of target, overshoot 0.2 m/s^2 median). When the requested lateral
+# acceleration is changing quickly, the torque is computed for where the request will be LEAD_S later, so the ramp
+# starts earlier and also unwinds earlier. Weighted to zero below 0.5 m/s^3 (straights and gentle bends unchanged)
+# and below 8 m/s. The policy already caps the requested jerk at 2.5 m/s^3, so the lead adds at most 0.625 m/s^2.
+MAZDA_TURN_LEAD_S = 0.25
+MAZDA_TURN_LEAD_JERK_BP = [0.5, 1.5]
+MAZDA_TURN_LEAD_JERK_W = [0.0, 1.0]
+MAZDA_TURN_LEAD_SPEED_BP = [8.0, 12.0]
+MAZDA_TURN_LEAD_SPEED_W = [0.0, 1.0]
+
+
+def _mazda_gen2_torque(CP) -> bool:
+  try:
+    if str(CP.brand) != 'mazda' or CP.steerControlType != structs.CarParams.SteerControlType.torque:
+      return False
+    from opendbc.car.mazda.values import MazdaSafetyFlags
+    return bool(int(CP.flags) & int(MazdaSafetyFlags.GEN2))
+  except Exception:
+    return False
+
+
 class LatControlTorque(LatControl):
   def __init__(self, CP, CI, dt, *, controller_mode: ControllerMode | None = None, turn_assist: bool = False):
     super().__init__(CP, CI, dt)
@@ -154,6 +186,10 @@ class LatControlTorque(LatControl):
     self.request_slew_last = 0.0
     self.request_slew_limited = False
     self.mazda_speed_gain = _mazda_speed_gain(CP)
+    # Mazda GEN2 friction smoothing and turn-in lead. The filter state is part of the replay snapshot (every car
+    # carries it, at 0.0 unless Mazda GEN2).
+    self.mazda_gen2 = _mazda_gen2_torque(CP)
+    self.mazda_friction = 0.0
 
   def update_torque_parameters(self, latAccelFactor, latAccelOffset, friction):
     if self.starpilot_extension is not None:
@@ -181,6 +217,11 @@ class LatControlTorque(LatControl):
       speed_weight = np.interp(CS.vEgo * CV.MS_TO_MPH, [50., 58.], [0., 1.])
       center_weight = np.interp(abs(setpoint), [0.30, 0.60], [1., 0.])
       friction *= 1.0 - 0.80 * speed_weight * center_weight
+    if self.mazda_gen2:
+      friction = float(friction)
+      if math.isfinite(friction):
+        self.mazda_friction += (friction - self.mazda_friction) * (self.dt / (MAZDA_FRICTION_TAU_S + self.dt))
+        friction = self.mazda_friction
     return friction
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay):
@@ -188,6 +229,8 @@ class LatControlTorque(LatControl):
     # integrator), exactly as when the car's own limiter held it back.
     if self.request_slew is not None and self.request_slew_limited:
       steer_limited_by_safety = True
+    if self.mazda_gen2 and not active:
+      self.mazda_friction = 0.0
     self.flm_surface = self.flm_source.sample(active=active, speed=CS.vEgo)
     if self.manual_flm_effects is not None:
       self.manual_flm_effects.begin_frame()
@@ -200,6 +243,8 @@ class LatControlTorque(LatControl):
     result = auto_stages.apply_selected_output(
       self, CS, VM, params, desired_curvature, result, active=active, limited=steer_limited_by_safety or curvature_limited, curvature_limited=curvature_limited
     )
+    if self.mazda_gen2 and active and not CS.steeringPressed:
+      result = self._turn_lead(CS, result)
     if self.mazda_speed_gain and active:
       command, angle, pid_log = result
       desired_lat_accel = abs(float(desired_curvature)) * CS.vEgo ** 2
@@ -207,6 +252,23 @@ class LatControlTorque(LatControl):
                                       float(np.interp(desired_lat_accel, MAZDA_BEND_GAIN_LAT_BP, MAZDA_BEND_GAIN_LAT_W)))
       result = float(np.clip(float(command) * gain, -self.steer_max, self.steer_max)), angle, pid_log
     return self._apply_request_slew(active, result)
+
+  def _turn_lead(self, CS, result):
+    command, angle, pid_log = result
+    try:
+      setpoint, jerk = float(pid_log.desiredLateralAccel), float(pid_log.desiredLateralJerk)
+    except (AttributeError, TypeError, ValueError):
+      return result
+    if not (math.isfinite(setpoint) and math.isfinite(jerk)):
+      return result
+    lead = MAZDA_TURN_LEAD_S * (float(np.interp(abs(jerk), MAZDA_TURN_LEAD_JERK_BP, MAZDA_TURN_LEAD_JERK_W)) *
+                                float(np.interp(CS.vEgo, MAZDA_TURN_LEAD_SPEED_BP, MAZDA_TURN_LEAD_SPEED_W)))
+    if lead <= 0.0:
+      return result
+    extra = (float(self.torque_from_lateral_accel(setpoint + jerk * lead, self.torque_params)) -
+             float(self.torque_from_lateral_accel(setpoint, self.torque_params)))
+    # The returned command is the negated controller torque (see update_standard).
+    return float(np.clip(float(command) - extra, -self.steer_max, self.steer_max)), angle, pid_log
 
   def _apply_request_slew(self, active, result):
     if self.request_slew is None:
