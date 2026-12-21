@@ -116,8 +116,8 @@ def test_dsp_cores_bind_dsp_networks_without_loading_opencv_models():
 
   assert type(stop.net) is CapturedStopDetectorOutputs and stop.net.net is joint
   assert stop.classifier_net is None and stop.classifier_logits_layer is None
-  assert stop._speed_face_filter is None and stop._stop_face_filter is not None
-  assert stop._stop_face_filter.net is face
+  assert stop._stop_face_filter is not None
+  assert stop._speed_face_filter is None and stop._stop_face_filter.net is face
 
   assert verify.net is joint and verify.classifier_net is reader
   assert verify.classifier_logits_layer == 'digit_scores' and verify._speed_face_filter.net is face
