@@ -452,6 +452,19 @@ static bool mazda_tx_hook(const CANPacket_t *msg) {
     .type = TorqueDriverLimited,
   };
 
+  // GEN2 (TI2 torque interceptor) ramps faster than GEN3. Must match the GEN2 STEER_DELTA_UP/DOWN in
+  // car/mazda/values.py. The TI2 adds the command to the steering torque sensor 1:1 with hand torque
+  // and keeps its own limits. Still inside the ISO 11270 jerk test (2.25 m/s^3 up, 3.75 down).
+  const TorqueSteeringLimits MAZDA_GEN2_STEERING_LIMITS = {
+    .max_torque = 8000,
+    .max_rate_up = 60,
+    .max_rate_down = 100,
+    .max_rt_delta = 2250,  // (60*100hz*250000/1000000)*1.5
+    .driver_torque_multiplier = 1,
+    .driver_torque_allowance = 1400,
+    .type = TorqueDriverLimited,
+  };
+
   bool tx = true;
   // No verified TI2 feedback at all is a fault, not a gap: before the first clean
   // frame (and while feedback is stale or latched) openpilot may not actuate.
@@ -547,7 +560,7 @@ static bool mazda_tx_hook(const CANPacket_t *msg) {
       desired_torque_last = 0;
       rt_torque_last = 0;
       ts_torque_check_last = microsecond_timer_get();
-    } else if (steer_torque_cmd_checks(desired_torque, -1, MAZDA_2019_STEERING_LIMITS)) {
+    } else if (steer_torque_cmd_checks(desired_torque, -1, mazda_gen2 ? MAZDA_GEN2_STEERING_LIMITS : MAZDA_2019_STEERING_LIMITS)) {
       tx = false;
     }
   }

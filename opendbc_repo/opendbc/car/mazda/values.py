@@ -41,6 +41,12 @@ class CarControllerParams:
       self.STEER_PRESSED_THRESHOLD = self.STEER_DRIVER_ALLOWANCE
       self.STEER_PRESSED_SAMPLES = 1
     if CP.flags & MazdaSafetyFlags.GEN2:
+      # TI2 rate limit, GEN2 only (GEN3 keeps 45/80). On drives 000000d7-000000da (Mazda3 2019) about half of the
+      # frames held at 45/80 were sustained ramps (median 0.52 s, mostly building torque into a turn) while the car
+      # fell further behind its target. The TI2 adds this command to the torque sensor 1:1 with hand torque and
+      # keeps its own limits. Must match MAZDA_GEN2_STEERING_LIMITS in safety/modes/mazda.h.
+      self.STEER_DELTA_UP = 60              # torque increase per refresh
+      self.STEER_DELTA_DOWN = 100           # torque decrease per refresh
       # TI2 TI_FEEDBACK.STEER_TORQUE_SENSOR reads resting hands at 1000-2900 (p50-p95, 2.8 h of AOL on a
       # 2023 Mazda3, Nov 9-10), so the 1400 allowance flagged 38% of active steering as an override: the
       # integrator froze and lagd never collected a valid block (0 of 30 highway minutes). A 100 ms mean

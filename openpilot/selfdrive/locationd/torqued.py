@@ -40,6 +40,24 @@ VERSION = 1  # bump this to invalidate old parameter caches
 ALLOWED_CARS = ['toyota', 'hyundai', 'rivian', 'honda', 'volkswagen']
 
 
+def mazda_gen2_friction_only(CP) -> bool:
+  """Mazda GEN2 (TI2) applies the live friction estimate only.
+
+  Its torque curve is non-linear, so the linear latAccelFactor/latAccelOffset fit does not describe it (on drive
+  000000da the factor drifted 1.45 -> 1.04 and the offset to -0.11 without any change on the car). The friction fit
+  was stable: raw estimates 0.19-0.23 across drives 000000d7-000000da, against the 0.33 vehicle value whose steep
+  zone kept torque at the rate limit. Factor and offset are published as the vehicle values, so every consumer
+  applies exactly (vehicle factor, vehicle offset, learned friction).
+  """
+  try:
+    if str(CP.brand) != 'mazda' or CP.lateralTuning.which() != 'torque':
+      return False
+    from opendbc.car.mazda.values import MazdaSafetyFlags
+    return bool(int(CP.flags) & int(MazdaSafetyFlags.GEN2))
+  except Exception:
+    return False
+
+
 def slope2rot(slope):
   sin = np.sqrt(slope ** 2 / (slope ** 2 + 1))
   cos = np.sqrt(1 / (slope ** 2 + 1))
@@ -80,11 +98,14 @@ class TorqueEstimator(ParameterEstimator):
     # The running process supplies its startup policy. Offline fitting retains
     # its existing behavior regardless of this computer's saved preferences.
     self.learning_allowed = allow_learning
-    self.use_params = self.learning_allowed and CP.brand in ALLOWED_CARS and CP.lateralTuning.which() == 'torque'
+    self.friction_only = mazda_gen2_friction_only(CP)
+    self.use_params = self.learning_allowed and (CP.brand in ALLOWED_CARS or self.friction_only) and CP.lateralTuning.which() == 'torque'
+    self.offline_latAccelOffset = 0.0
 
     if CP.lateralTuning.which() == 'torque':
       self.offline_friction = CP.lateralTuning.torque.friction
       self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor
+      self.offline_latAccelOffset = CP.lateralTuning.torque.latAccelOffset
 
     self.calibrator = PoseCalibrator()
 
@@ -250,6 +271,13 @@ class TorqueEstimator(ParameterEstimator):
     lateralTorqueParameters.latAccelFactorFiltered = float(self.filtered_params['latAccelFactor'].x)
     lateralTorqueParameters.latAccelOffsetFiltered = float(self.filtered_params['latAccelOffset'].x)
     lateralTorqueParameters.frictionCoefficientFiltered = float(self.filtered_params['frictionCoefficient'].x)
+    if self.friction_only:
+      # See mazda_gen2_friction_only. Friction may only fall from the vehicle value (never above 0.33 on the
+      # Mazda3, where the higher value was the cause of the rate-limit chatter); the lower bound is the usual
+      # FRICTION_SANITY clip above. The raw fields keep the full fit for diagnosis.
+      lateralTorqueParameters.latAccelFactorFiltered = float(self.offline_latAccelFactor)
+      lateralTorqueParameters.latAccelOffsetFiltered = float(self.offline_latAccelOffset)
+      lateralTorqueParameters.frictionCoefficientFiltered = float(min(self.filtered_params['frictionCoefficient'].x, self.offline_friction))
     lateralTorqueParameters.totalBucketPoints = len(self.filtered_points)
     lateralTorqueParameters.calPerc = self.filtered_points.get_valid_percent()
     lateralTorqueParameters.decay = self.decay

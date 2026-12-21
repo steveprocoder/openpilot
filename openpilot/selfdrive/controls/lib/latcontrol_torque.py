@@ -99,7 +99,7 @@ def _mazda_speed_gain(CP) -> bool:
 # removes the frame-to-frame jitter while still applying friction within a fraction of a second.
 MAZDA_FRICTION_TAU_S = 0.08
 
-# Mazda GEN2 turn-in lead. Torque may only rise 45 counts (of 8000) per frame, so a fast turn-in spends ~1-1.5 s on a
+# Mazda GEN2 turn-in lead. Torque could only rise 45 counts (of 8000) per frame (GEN2 is now 60), so a fast turn-in spent ~1-1.5 s on a
 # straight torque ramp; the car then lagged its target by 0.3-0.5 s and overshot as the target fell (56 turn-ins on
 # drives 000000d0-000000d3, peak reached ~0.9 of target, overshoot 0.2 m/s^2 median). When the requested lateral
 # acceleration is changing quickly, the torque is computed for where the request will be LEAD_S later, so the ramp

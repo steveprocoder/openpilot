@@ -124,10 +124,11 @@ class TestMazda2019Safety(common.CarSafetyTest, common.DriverTorqueSteeringSafet
   RELAY_MALFUNCTION_ADDRS = {2: (0x220,)}
   FWD_BLACKLISTED_ADDRS = {0: [0x220]}
 
-  MAX_RATE_UP = 45
-  MAX_RATE_DOWN = 80
+  # GEN2 limits; mirror MAZDA_GEN2_STEERING_LIMITS in modes/mazda.h and CarControllerParams.
+  MAX_RATE_UP = 60
+  MAX_RATE_DOWN = 100
   MAX_TORQUE_LOOKUP = [0], [8000]
-  MAX_RT_DELTA = 1688
+  MAX_RT_DELTA = 2250
   DRIVER_TORQUE_ALLOWANCE = 1400
   DRIVER_TORQUE_FACTOR = 1
   NO_STEER_REQ_BIT = True
@@ -1064,6 +1065,10 @@ class TestMazda2023Safety(TestMazda2019Safety):
   """Gen3 (2023+ Mazda 3/CX-30) — TI steering only; no openpilot longitudinal."""
   DBC = "mazda_2023"
   SAFETY_PARAM = MazdaSafetyFlags.GEN3
+  # GEN3 keeps MAZDA_2019_STEERING_LIMITS.
+  MAX_RATE_UP = 45
+  MAX_RATE_DOWN = 80
+  MAX_RT_DELTA = 1688
   TX_MSGS = [[0x249, 1]]
   RELAY_MALFUNCTION_ADDRS = {}
   FWD_BLACKLISTED_ADDRS = {}
