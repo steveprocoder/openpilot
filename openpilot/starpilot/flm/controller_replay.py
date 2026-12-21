@@ -40,7 +40,6 @@ _ROOT_FIELDS = (
   'request_slew_last',
   'request_slew_limited',
   'mazda_friction',
-  'mazda_curvature_window',
 )
 _TUNE_FIELDS = ('latAccelFactor', 'latAccelOffset', 'friction', 'steeringAngleDeadzoneDeg')
 _VM_FIELDS = ('m', 'j', 'l', 'aF', 'aR', 'chi', 'cF_orig', 'cR_orig', 'cF', 'cR', 'sR')
