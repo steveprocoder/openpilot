@@ -111,6 +111,47 @@ MAZDA_TURN_LEAD_JERK_W = [0.0, 1.0]
 MAZDA_TURN_LEAD_SPEED_BP = [8.0, 12.0]
 MAZDA_TURN_LEAD_SPEED_W = [0.0, 1.0]
 
+# Mazda GEN2 steady steering bias, remembered per speed band. On drives 000000d9-000000dc holding a straight line
+# took a steady LEFT torque that grew with speed: ~1400 counts at 25-40 mph, ~2300 at 40-55, ~3000 above 55 (up to
+# ~35% of max), carried almost entirely by the integrator (+0.2 / +0.4 / +0.56 m/s^2). The integrator starts at zero
+# on every engagement, loses 20% when the driver lets go, resets at low speed and is frozen while torque is
+# rate-limited, so the car drifted until it rebuilt. Here the integrator's settled value on straights is slowly moved
+# into a per-speed bias that is added to the controller's output (in lateral acceleration, before the torque curve),
+# so it is there from the first frame and the integrator only handles what is left. Stored in Param MazdaSteerBias.
+MAZDA_BIAS_PARAM = "MazdaSteerBias"
+MAZDA_BIAS_SPEEDS = [8.0, 12.0, 16.0, 20.0, 24.0, 28.0, 32.0]  # m/s, 18-72 mph
+MAZDA_BIAS_MAX = 0.8          # m/s^2 per band (largest seen: integrator 0.56)
+MAZDA_BIAS_TAU_S = 30.0       # learning time constant while the learning conditions hold
+MAZDA_BIAS_FADE_BP = [4.0, 8.0]  # m/s: no bias near standstill
+MAZDA_BIAS_FADE_W = [0.0, 1.0]
+MAZDA_BIAS_LEARN_SETPOINT = 0.3  # m/s^2: learn only on straights and gentle curves
+MAZDA_BIAS_LEARN_JERK = 0.3      # m/s^3
+
+
+def _mazda_bias_parse(raw) -> list[float]:
+  """Stored as comma-separated floats, one per MAZDA_BIAS_SPEEDS band. Anything else is ignored."""
+  try:
+    if isinstance(raw, bytes):
+      raw = raw.decode()
+    values = [float(x) for x in str(raw).split(',')]
+    if len(values) == len(MAZDA_BIAS_SPEEDS) and all(math.isfinite(v) and abs(v) <= MAZDA_BIAS_MAX for v in values):
+      return values
+  except (TypeError, ValueError, UnicodeDecodeError):
+    pass
+  return [0.0] * len(MAZDA_BIAS_SPEEDS)
+
+
+def mazda_bias_format(values) -> str:
+  return ','.join(f'{float(v):.4f}' for v in values)
+
+
+def _mazda_bias_load() -> list[float]:
+  try:
+    from openpilot.common.params import Params
+    return _mazda_bias_parse(Params().get(MAZDA_BIAS_PARAM))
+  except Exception:
+    return [0.0] * len(MAZDA_BIAS_SPEEDS)
+
 
 def _mazda_gen2_torque(CP) -> bool:
   try:
@@ -196,6 +237,9 @@ class LatControlTorque(LatControl):
     # carries it, at 0.0 unless Mazda GEN2).
     self.mazda_gen2 = _mazda_gen2_torque(CP)
     self.mazda_friction = 0.0
+    # Per-speed steady bias (see MAZDA_BIAS_*). Part of the replay snapshot; every car carries it, all zero unless
+    # Mazda GEN2. controlsd persists it (it never writes from replay).
+    self.mazda_bias = _mazda_bias_load() if self.mazda_gen2 else [0.0] * len(MAZDA_BIAS_SPEEDS)
 
   def update_torque_parameters(self, latAccelFactor, latAccelOffset, friction):
     if self.starpilot_extension is not None:
@@ -249,6 +293,8 @@ class LatControlTorque(LatControl):
     result = auto_stages.apply_selected_output(
       self, CS, VM, params, desired_curvature, result, active=active, limited=steer_limited_by_safety or curvature_limited, curvature_limited=curvature_limited
     )
+    if self.mazda_gen2 and active:
+      result = self._steady_bias(CS, result, steer_limited_by_safety or curvature_limited)
     if self.mazda_gen2 and active and not CS.steeringPressed:
       result = self._turn_lead(CS, result)
     if self.mazda_speed_gain and active:
@@ -258,6 +304,38 @@ class LatControlTorque(LatControl):
                                       float(np.interp(desired_lat_accel, MAZDA_BEND_GAIN_LAT_BP, MAZDA_BEND_GAIN_LAT_W)))
       result = float(np.clip(float(command) * gain, -self.steer_max, self.steer_max)), angle, pid_log
     return self._apply_request_slew(active, result)
+
+  def _steady_bias(self, CS, result, limited):
+    command, angle, pid_log = result
+    speed = float(CS.vEgo)
+    if not math.isfinite(speed):
+      return result
+    # Learn first, from this frame's integrator: on straights and gentle curves, with the integrator running
+    # (not limited, no driver torque, no blinker), move the active bands' bias toward bias + integrator.
+    try:
+      setpoint, jerk = float(pid_log.desiredLateralAccel), float(pid_log.desiredLateralJerk)
+      integrator = float(self.pid.i)
+    except (AttributeError, TypeError, ValueError):
+      setpoint = jerk = integrator = float('nan')
+    if (not limited and not CS.steeringPressed and not CS.leftBlinker and not CS.rightBlinker and
+        speed >= MAZDA_BIAS_SPEEDS[0] and math.isfinite(setpoint) and math.isfinite(jerk) and math.isfinite(integrator) and
+        abs(setpoint) < MAZDA_BIAS_LEARN_SETPOINT and abs(jerk) < MAZDA_BIAS_LEARN_JERK):
+      position = float(np.interp(speed, MAZDA_BIAS_SPEEDS, range(len(MAZDA_BIAS_SPEEDS))))
+      low = int(math.floor(position))
+      high = min(low + 1, len(MAZDA_BIAS_SPEEDS) - 1)
+      step = integrator * self.dt / MAZDA_BIAS_TAU_S
+      bias = list(self.mazda_bias)
+      for index, weight in ((low, 1.0 - (position - low)), (high, position - low)):
+        if weight > 0.0:
+          bias[index] = float(np.clip(bias[index] + step * weight, -MAZDA_BIAS_MAX, MAZDA_BIAS_MAX))
+      self.mazda_bias = bias
+    offset = float(np.interp(speed, MAZDA_BIAS_SPEEDS, self.mazda_bias)) * float(np.interp(speed, MAZDA_BIAS_FADE_BP, MAZDA_BIAS_FADE_W))
+    if offset == 0.0:
+      return result
+    # The command is the negated controller torque; add the bias in lateral acceleration, as the integrator would.
+    lateral_accel = float(self.lateral_accel_from_torque(-float(command), self.torque_params))
+    torque = float(self.torque_from_lateral_accel(lateral_accel + offset, self.torque_params))
+    return float(np.clip(-torque, -self.steer_max, self.steer_max)), angle, pid_log
 
   def _turn_lead(self, CS, result):
     command, angle, pid_log = result

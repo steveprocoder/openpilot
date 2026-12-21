@@ -351,6 +351,32 @@ class Controls:
     )
     return manual_effects, manual_status
 
+  def _persist_mazda_bias(self, lat_active):
+    """Save the Mazda GEN2 per-speed steady bias (LatControlTorque.mazda_bias) when lateral disengages, and at most
+    once a minute while engaged. Only the live controlsd writes it; replay never does."""
+    if not getattr(self.LaC, 'mazda_gen2', False) or os.getenv('REPLAY') == '1':
+      return
+    from openpilot.selfdrive.controls.lib.latcontrol_torque import MAZDA_BIAS_PARAM, mazda_bias_format
+    now = time.monotonic()
+    saved = getattr(self, '_mazda_bias_saved', None)
+    if saved is None:
+      saved = self._mazda_bias_saved = list(self.LaC.mazda_bias)
+      self._mazda_bias_saved_t = now
+      self._mazda_bias_was_active = False
+    current = list(self.LaC.mazda_bias)
+    released = self._mazda_bias_was_active and not lat_active
+    self._mazda_bias_was_active = bool(lat_active)
+    if not (released or now - self._mazda_bias_saved_t >= 60.0):
+      return
+    self._mazda_bias_saved_t = now
+    if max(abs(a - b) for a, b in zip(current, saved, strict=True)) < 0.002:
+      return
+    try:
+      self.params.put(MAZDA_BIAS_PARAM, mazda_bias_format(current))
+      self._mazda_bias_saved = current
+    except Exception:
+      cloudlog.exception("failed to save MazdaSteerBias")
+
   def update(self, timeout: int = 15):
     self.sm.update(timeout)
     if self.sm.updated["extrinsicsCalibration"]:
@@ -925,6 +951,7 @@ class Controls:
     steer, lateral_output, lac_log = self.LaC.update(
       CC.latActive, CS, self.VM, lp, self.steer_limited_by_safety, self.desired_curvature, curvature_limited, lat_delay
     )
+    self._persist_mazda_bias(CC.latActive)
     actuators.torque = float(steer)
     if self.CP.steerControlType == car.CarParams.SteerControlType.curvature:
       actuators.curvature = float(lateral_output)

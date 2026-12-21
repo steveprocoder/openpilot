@@ -126,7 +126,12 @@ class TorqueEstimator(ParameterEstimator):
     # try to restore cached params
     # The opt-in selector must learn from this session, never an inherited cache.
     # Other vehicles and the ordinary runtime retain upstream cache behavior.
-    fresh_session = not self.learning_allowed or torque_runtime_manual_override(CP, params)
+    # Mazda GEN2 friction-only learning keeps its cache even while a manual Friction value is saved (the manual value
+    # still wins in the controller), so the estimate builds up across drives instead of restarting every drive.
+    fresh_session = not self.learning_allowed or (torque_runtime_manual_override(CP, params) and not self.friction_only)
+    # Without a valid cached estimate, the first valid friction fit is applied at once instead of decaying from the
+    # vehicle value over tens of minutes (see get_msg).
+    self.friction_seeded = False
     params_cache = None if fresh_session else get_cache(params, "CarParamsPrevRoute")
     torque_cache = None if fresh_session else get_cache(params, "LiveTorqueParameters")
     if params_cache is not None and torque_cache is not None:
@@ -137,6 +142,7 @@ class TorqueEstimator(ParameterEstimator):
           cache_CP = msg
         if self.get_restore_key(cache_CP, cache_ltp.version) == self.get_restore_key(CP, VERSION):
           if cache_ltp.valid:
+            self.friction_seeded = True
             initial_params = {
               'latAccelFactor': cache_ltp.latAccelFactorFiltered,
               'latAccelOffset': cache_ltp.latAccelOffsetFiltered,
@@ -264,6 +270,9 @@ class TorqueEstimator(ParameterEstimator):
           latAccelFactor = np.clip(latAccelFactor, self.min_lataccel_factor, self.max_lataccel_factor)
           frictionCoeff = np.clip(frictionCoeff, self.min_friction, self.max_friction)
           self.update_params({'latAccelFactor': latAccelFactor, 'latAccelOffset': latAccelOffset, 'frictionCoefficient': frictionCoeff})
+          if self.friction_only and not self.friction_seeded:
+            self.filtered_params['frictionCoefficient'].x = float(frictionCoeff)
+            self.friction_seeded = True
 
     if with_points:
       lateralTorqueParameters.points = self.filtered_points.get_points()[:, [0, 2]].tolist()
