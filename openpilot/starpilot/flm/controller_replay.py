@@ -219,7 +219,8 @@ def restore_snapshot(controller, vm, snapshot):
     setattr(obj, name, _decode(values, path, old))
 
 
-def frame_input(cs, vm, params, *, active, safety_limited, desired_curvature, curvature_limited, lat_delay, capture_turn_signals=False):
+def frame_input(cs, vm, params, *, active, safety_limited, desired_curvature, curvature_limited, lat_delay, capture_turn_signals=False,
+                capture_active_turn_signal=False):
   values = [(name, _numeric(getattr(cs, name))) for name in _CS_FIELDS]
   values += [
     ('gearShifter', float(cs.gearShifter.raw if hasattr(cs.gearShifter, 'raw') else int(cs.gearShifter))),
@@ -236,6 +237,10 @@ def frame_input(cs, vm, params, *, active, safety_limited, desired_curvature, cu
     values.append(('brakePressed', 1.))
   if capture_turn_signals:
     values.extend((('leftBlinker', bool(cs.leftBlinker)), ('rightBlinker', bool(cs.rightBlinker))))
+  elif capture_active_turn_signal and (cs.leftBlinker or cs.rightBlinker):
+    # Only when on, and one side is enough (the controller only asks whether either is on): together with
+    # brakePressed and the recorder's own fields this stays inside the 32 input limit.
+    values.append(('leftBlinker' if cs.leftBlinker else 'rightBlinker', 1.))
   if len(values) > MAX_FRAME_VALUES:
     raise ValueError('frame primitive budget')
   return tuple(values)

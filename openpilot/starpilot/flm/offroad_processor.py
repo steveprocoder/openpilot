@@ -207,6 +207,10 @@ def _recorded_tracking(windows, raw_windows):
   }
 
 
+# Snapshots are recorded every half second; allow one interval plus the recorded control/delivery offset.
+REPLAY_PREROLL_NS = 560_000_000
+
+
 def _control_source_current(control, stamp):
   return bool(
     control is not None
@@ -229,6 +233,14 @@ def _control_eligible(control, stamp):
   return _control_source_current(control, stamp) and not control.limited
 
 
+def _curvature_context_unsupported(control):
+  """Controller replay refuses a curvature-limited torque frame unless it was also safety limited."""
+  if control is None or not control.limited:
+    return False
+  inputs = dict(getattr(control, 'replay_inputs', ()))
+  return inputs.get('curvature_limited') == 1.0 and inputs.get('safety_limited') != 1.0
+
+
 def _control_reconstructible(control, stamp):
   if not _control_source_current(control, stamp):
     return False
@@ -241,7 +253,7 @@ def _control_reconstructible(control, stamp):
   schema_kind = schema_base(schema) or schema
   if inputs.get('active') != 1.0 or inputs.get('safety_limited') not in (0.0, 1.0):
     return False
-  return schema_kind == 'torque-selected-stage-snapshot-v1' or (
+  return schema_kind == 'torque-selected-stage-snapshot-v1' and not _curvature_context_unsupported(control) or (
     schema_kind == 'pid-selected-stage-snapshot-v2' and inputs.get('curvature_limited') == 0.0
   )
 
@@ -256,6 +268,8 @@ def continuous_control_window(window, timeline, metadata_for, expected):
     and rows[-1][0] >= end
     and all(b[0] - a[0] <= 50_000_000 for a, b in zip(rows, rows[1:], strict=False))
     and all(_control_reconstructible(control, stamp) and metadata_for(control, window.domain) == expected for stamp, control in rows)
+    # Replay starts from the last snapshot before the window, so that lead-in must be replayable too.
+    and not any(_curvature_context_unsupported(control) for stamp, control in timeline if start - REPLAY_PREROLL_NS <= stamp < start)
   )
 
 

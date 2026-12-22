@@ -42,7 +42,7 @@ class RecordedControlMetadata:
 
 
 def _inhibited_inputs(row, schema):
-  # Only two original flags are needed here; full replay stays a separate check.
+  # Only these original flags are needed here; full replay stays a separate check.
   configured = configured_schema(schema)
   if not configured and (not row.limited or schema.split('@', 1)[0] != 'torque-selected-stage-snapshot-v1'):
     return ()
@@ -53,7 +53,7 @@ def _inhibited_inputs(row, schema):
   inputs = {}
   for value in row.replayInputs:
     name = str(value.name)
-    if name not in (('active', 'safety_limited', 'curvature_limited') if configured else ('active', 'safety_limited')):
+    if name not in ('active', 'safety_limited', 'curvature_limited'):
       continue
     kind = value.which()
     if name in inputs or kind not in ('number', 'boolean'):

@@ -673,11 +673,15 @@ class GlobalRuntime:
         vm,
         params,
         active=active,
-        safety_limited=safety_limited,
+        # Mazda request smoothing makes the controller treat the frame after a held-back request as limited
+        # (latcontrol_torque.update). Record what the controller actually used, or replay cannot reproduce it.
+        safety_limited=safety_limited or bool(getattr(self.controller, "request_slew_limited", False)),
         desired_curvature=desired_curvature,
         curvature_limited=curvature_limited,
         lat_delay=lat_delay,
         capture_turn_signals=getattr(self.controller, "accord_center_friction", False),
+        # The Mazda GEN2 steady bias only learns with the blinkers off, so replay needs to know when one is on.
+        capture_active_turn_signal=getattr(self.controller, "mazda_gen2", False),
       ) + (
         ('control_frame', float(self.frame_sequence)),
         ('raw_model_curvature', float(raw_model_curvature)),
