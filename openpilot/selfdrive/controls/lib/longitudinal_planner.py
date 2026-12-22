@@ -54,6 +54,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApproachKey, project as project_approach
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
 from openpilot.starpilot.car.tesla import dash_speed as tesla_dash_speed
+from openpilot.starpilot.car.mazda import true_speed as mazda_true_speed
 
 A_CRUISE_MAX_VALS = np.array([1.6, 1.2, 0.8, 0.6])
 A_CRUISE_MAX_BP = np.array([0., 10.0, 25., 40.])
@@ -150,6 +151,10 @@ class LongitudinalPlanner:
     # Tesla: hold the true speed at which the car's own dash shows the set speed, learned per car (dash_speed.py)
     self.dash_speed = (tesla_dash_speed.DashSpeed(tesla_dash_speed.car_key(CP), now_s=clock_ns() * 1e-9)
                        if tesla_dash_speed.enabled(CP) else None)
+    # Mazda GEN2: wheel speeds read below true speed; hold the dash SET as GPS measures it (true_speed.py)
+    self.mazda_true_speed = (mazda_true_speed.TrueSpeed(mazda_true_speed.car_key(CP), now_s=clock_ns() * 1e-9)
+                             if mazda_true_speed.enabled(CP) else None)
+    self.mazda_gps_service = mazda_true_speed.gps_service() if self.mazda_true_speed is not None else None
     tuning = developer_tuning or {}
     self.navigation_slowdown_percent = navigation_slowdown_percent
     self.downhill_surplus_mps = downhill_surplus_mps
@@ -254,6 +259,17 @@ class LongitudinalPlanner:
       if car_state.vCruise != V_CRUISE_UNSET:
         # Only the selected speed; curve, navigation and the other ceilings below stay in true speed
         v_cruise = self.dash_speed.planner_target(v_cruise)
+    if self.mazda_true_speed is not None:
+      car_state = sm['carState']
+      self.mazda_true_speed.observe(car_state.vEgo, mazda_true_speed.gps_speed(sm, self.mazda_gps_service),
+                                    car_state.aEgo, standstill=car_state.standstill)
+      self.mazda_true_speed.maybe_save(sample_now_ns * 1e-9)
+      if car_state.vCruise != V_CRUISE_UNSET:
+        # The Mazda SET and the speed-limit cap are true speeds (dash / GPS); vEgo reads below them.
+        # Curve, navigation and the other ceilings below are computed from vEgo and stay as they are.
+        v_cruise = self.mazda_true_speed.planner_target(v_cruise)
+        if isinstance(cruise_ceiling, CruiseCeiling):
+          cruise_ceiling = replace(cruise_ceiling, speed_mps=self.mazda_true_speed.planner_target(cruise_ceiling.speed_mps))
     # The selected speed before any ceiling (on a Tesla, the dash-corrected one): the checks below that ask "is the
     # target the driver's own speed?" compare against this, so the dash correction doesn't switch them off
     selected_mps = v_cruise

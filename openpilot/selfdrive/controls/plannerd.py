@@ -295,6 +295,11 @@ def starpilot_main():
   if downhill_available:
     subscribed_services.append('deviceMotion')
     optional_conditional.append('deviceMotion')
+  mazda_gps = longitudinal_planner.mazda_gps_service
+  if mazda_gps and mazda_gps not in subscribed_services:
+    # Mazda GEN2 true-speed learning only; a missing or stale fix just pauses learning
+    subscribed_services.append(mazda_gps)
+    optional_conditional.append(mazda_gps)
   sm = messaging.SubMaster(subscribed_services, poll='modelV2',
                            ignore_alive=optional_conditional, ignore_valid=optional_conditional,
                            ignore_avg_freq=optional_conditional)
