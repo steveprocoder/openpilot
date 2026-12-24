@@ -37,6 +37,11 @@ MIN_BUCKET_POINTS = np.array([100, 300, 500, 500, 500, 500, 300, 100])
 MIN_ENGAGE_BUFFER = 2  # secs
 
 VERSION = 1  # bump this to invalidate old parameter caches
+# Mazda GEN2 friction-only: the applied friction moves in these steps. The raw filter changes by ~1e-6 at 4 Hz, and
+# Auto Learn only accepts clips recorded with exactly constant controller values, so no clip ever qualified while it
+# was applied directly (drives 000000e2-000000e6). The hold band is wider than half a step so it cannot flip back and forth.
+MAZDA_FRICTION_STEP = 0.01
+MAZDA_FRICTION_HOLD = 0.0075
 ALLOWED_CARS = ['toyota', 'hyundai', 'rivian', 'honda', 'volkswagen']
 
 
@@ -99,6 +104,7 @@ class TorqueEstimator(ParameterEstimator):
     # its existing behavior regardless of this computer's saved preferences.
     self.learning_allowed = allow_learning
     self.friction_only = mazda_gen2_friction_only(CP)
+    self.friction_held = None  # last applied friction step, see MAZDA_FRICTION_STEP
     self.use_params = self.learning_allowed and (CP.brand in ALLOWED_CARS or self.friction_only) and CP.lateralTuning.which() == 'torque'
     self.offline_latAccelOffset = 0.0
 
@@ -246,7 +252,12 @@ class TorqueEstimator(ParameterEstimator):
           if self.track_all_points:
             self.all_torque_points.append([steer, lateral_acc])
 
-  def get_msg(self, valid=True, with_points=False):
+  def _held_friction(self, friction):
+    if self.friction_held is None or abs(friction - self.friction_held) > MAZDA_FRICTION_HOLD:
+      self.friction_held = round(friction / MAZDA_FRICTION_STEP) * MAZDA_FRICTION_STEP
+    return max(self.friction_held, self.min_friction)
+
+  def get_msg(self, valid=True, with_points=False, for_cache=False):
     msg = messaging.new_message('lateralTorqueParameters')
     msg.valid = valid
     lateralTorqueParameters = msg.lateralTorqueParameters
@@ -286,7 +297,10 @@ class TorqueEstimator(ParameterEstimator):
       # FRICTION_SANITY clip above. The raw fields keep the full fit for diagnosis.
       lateralTorqueParameters.latAccelFactorFiltered = float(self.offline_latAccelFactor)
       lateralTorqueParameters.latAccelOffsetFiltered = float(self.offline_latAccelOffset)
-      lateralTorqueParameters.frictionCoefficientFiltered = float(min(self.filtered_params['frictionCoefficient'].x, self.offline_friction))
+      friction = float(self.filtered_params['frictionCoefficient'].x)
+      if not for_cache:  # the cache keeps the exact estimate, so slow learning still builds up across drives
+        friction = self._held_friction(friction)
+      lateralTorqueParameters.frictionCoefficientFiltered = float(min(friction, self.offline_friction))
     lateralTorqueParameters.totalBucketPoints = len(self.filtered_points)
     lateralTorqueParameters.calPerc = self.filtered_points.get_valid_percent()
     lateralTorqueParameters.decay = self.decay
@@ -324,7 +338,7 @@ def main():
 
     # Cache points every 60 seconds while onroad
     if sm.frame % 240 == 0 and estimator.learning_allowed:
-      msg = estimator.get_msg(valid=sm.all_checks(native_sources), with_points=True)
+      msg = estimator.get_msg(valid=sm.all_checks(native_sources), with_points=True, for_cache=True)
       put_cache(params, "LiveTorqueParameters", msg)
 
 
